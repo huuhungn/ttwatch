@@ -60,6 +60,9 @@ def duration_text(seconds):
     return f"{minutes} phút {rest} giây" if minutes < 10 and rest else f"{minutes} phút"
 
 
+DB_ERRORS = (sqlite3.Error, OSError)   # OSError: the data folder is gone, e.g. an unplugged drive
+
+
 class CaptchaSolved(Exception):
     """The user just solved a captcha mid-scan: rescan the channel from the start with the verified session."""
 
@@ -187,7 +190,7 @@ class Scraper:
     def _pace():
         try:
             return db.get_setting("scan_pace", "normal")
-        except sqlite3.Error:
+        except DB_ERRORS:
             return "normal"   # the worker still has to pause between jobs
 
     def enqueue(self, usernames, job=None):
@@ -321,14 +324,18 @@ class Scraper:
                                         "step": "Đang mở trình duyệt"}
                     db.set_status(key, "running")
                     outcome = self._execute(key, job)
-                    # Read how it ended before the re-queue below overwrites the status.
-                    failed = (db.get_channel(key) or {}).get("status") == "error"
+                    failed = outcome != pacing.OK
+                    try:
+                        # Read how it ended before the re-queue below overwrites the status.
+                        failed = (db.get_channel(key) or {}).get("status") == "error"
+                    except DB_ERRORS:
+                        traceback.print_exc()   # the status itself is saved: only the count of the run is a guess
             except Exception as exc:
                 # _execute reports scan errors itself; this is the database (disk full, locked). The queue must go on.
-                traceback.print_exc()
                 failed = True
                 with self.lock:
                     self._unsaved[key] = f"Lỗi: {exc}"
+                traceback.print_exc()
             with self.lock:
                 self.current = None
             self._save_errors()
@@ -346,7 +353,7 @@ class Scraper:
             if self._waiting(key):
                 try:
                     db.set_status(key, "queued")
-                except sqlite3.Error:
+                except DB_ERRORS:
                     traceback.print_exc()   # only the label is stale; the job still runs
 
     def _save_errors(self):
@@ -357,7 +364,7 @@ class Scraper:
                     continue   # shown as queued; that job drops the message
                 try:
                     db.set_status(key, "error", message)
-                except sqlite3.Error:
+                except DB_ERRORS:
                     return
                 del self._unsaved[key]
 
@@ -413,13 +420,13 @@ class Scraper:
 
     def _auto_refresh_loop(self):
         last = time.time()
-        backup_check = last + 3600   # start-up has just checked; hourly, so a full disk is not hammered
+        backup_check = time.monotonic() + 3600   # start-up has just checked; hourly, so a full disk is not hammered
         while True:
             time.sleep(30)
             try:
                 self._save_errors()
-                if time.time() >= backup_check:
-                    backup_check = time.time() + 3600
+                if time.monotonic() >= backup_check:
+                    backup_check = time.monotonic() + 3600
                     db.backup_if_due()
                 minutes = int(db.get_setting("auto_refresh_minutes", "0") or 0)
                 if minutes <= 0:
@@ -429,8 +436,9 @@ class Scraper:
                     cfg = db.get_settings()
                     if insights.in_quiet_hours(time.localtime().tm_hour, cfg.get("quiet_start"), cfg.get("quiet_end")):
                         continue  # keep the timestamp: once quiet hours end it runs on the next check
-                    self.enqueue(db.all_usernames(), insights.auto_job(cfg.get("auto_refresh_mode")))
-                    last = time.time()
+                    names = db.all_usernames()
+                    last = time.time()   # from here on some channels may be queued: do not scan those again in 30 seconds
+                    self.enqueue(names, insights.auto_job(cfg.get("auto_refresh_mode")))
             except Exception:
                 traceback.print_exc()  # e.g. a full disk: try again at the next check
 

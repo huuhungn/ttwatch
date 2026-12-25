@@ -370,6 +370,16 @@ def list_backups():
     return sorted((p for p in d.glob("data-*.db") if p.stat().st_size), reverse=True) if d.is_dir() else []
 
 
+def _give_up_when_busy(seconds=30):
+    """Progress callback for Connection.backup, which otherwise retries forever while another program locks the file."""
+    deadline = time.monotonic() + seconds
+
+    def progress(status, remaining, total):
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("database is locked")
+    return progress
+
+
 def backup_now(tag=""):
     """Consistent copy (SQLite backup API, safe while writing). Returns the path or None."""
     partial = backup_dir() / "partial.tmp"   # becomes a backup only when it is complete
@@ -388,7 +398,7 @@ def backup_now(tag=""):
             try:
                 out = sqlite3.connect(partial)
                 try:
-                    src.backup(out)
+                    src.backup(out, progress=_give_up_when_busy())
                 finally:
                     out.close()
             finally:
@@ -426,8 +436,8 @@ def _backup_before_start():
 
 def backup_if_due():
     """The daily backup; called at start-up and every hour while the tool stays open."""
-    last = list_backups()
-    if not last or time.time() - last[0].stat().st_mtime > BACKUP_EVERY:
+    # Any recent copy will do, and one from the future (the clock was wrong for a while) does not count.
+    if not any(abs(time.time() - p.stat().st_mtime) <= BACKUP_EVERY for p in list_backups()):
         backup_now()
 
 
