@@ -80,7 +80,7 @@ class LongHistoryTest(unittest.TestCase):
         def add(first, last):   # one snapshot per hour, all older than the 31 days the overview reads in full
             with db._conn() as c:
                 c.executemany("INSERT INTO snapshots(username, ts, followers, likes, total_views) VALUES(?,?,?,1,1)",
-                              [(u, NOW - 40 * 86400 - k * 3600, 10_000 - k) for k in range(first, last) for u in names])
+                              [(u, NOW - 40 * 86400 - k * 3600, 2_000_000 - k * k) for k in range(first, last) for u in names])
 
         add(0, 50)
         _, table_short = self.work(db, db.list_channels)
@@ -92,7 +92,7 @@ class LongHistoryTest(unittest.TestCase):
         self.assertLess(overview_long, overview_short * 2 + 10)
         # Still the two latest snapshots, and the latest one before the window.
         self.assertEqual({r["d_followers"] for r in rows}, {1})
-        self.assertEqual(over["series"][-1]["followers"], 20 * 10_000)
+        self.assertEqual(over["series"][-1]["followers"], 20 * 2_000_000)
 
 
 if __name__ == "__main__":
