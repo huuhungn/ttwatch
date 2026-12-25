@@ -476,7 +476,7 @@ class ApiTest(unittest.TestCase):
         for name, sep in (("semicolon", ";"), ("tab", "\t")):
             with self.subTest(name):
                 client, db = _client(f"api-import-{name}")
-                text = "username;group;note\r\n@four;Nhóm A;một, hai\r\nfive;;\r\n".replace(";", sep)
+                text = "username;group;note;(a, b, c, d)\r\n@four;Nhóm A;một, hai\r\nfive;;\r\n".replace(";", sep)
                 res = client.post("/api/import/channels", json={"text": text}).json()
                 self.assertEqual((res["added"], res["invalid"], res["meta"]), (["four", "five"], [], 1))
                 self.assertEqual(db.get_channel("four")["group_name"], "Nhóm A")

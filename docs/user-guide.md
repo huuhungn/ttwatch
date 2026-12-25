@@ -53,7 +53,7 @@ Double-click a channel (or press Enter). It has summary cards, a `Phân tích` (
 
 ## Import, export, backup
 
-- **Import**: a `.txt` file (one channel or link per line) or a `.csv` file with the header row `username,group,note` (columns separated by commas, semicolons or tabs, as Excel saves them). Existing channels keep their group when the group column is empty.
+- **Import**: a `.txt` file (one channel or link per line) or a `.csv` file with the header row `username,group,note` (columns separated by commas, semicolons or tabs; in Excel, save as `CSV UTF-8` to keep Vietnamese letters). Existing channels keep their group when the group column is empty.
 - **Export**: an Excel file of the channel list (25 columns), Excel/CSV of videos, and a CSV of one channel's history (in the channel detail).
 - **Backup**: Settings → `Tải bản sao lưu` (Download backup) downloads a consistent `.db` copy. The tool also backs up automatically every day and before upgrading the data schema, into the `backups/` folder next to the data (7 copies kept).
 - **Restore**: close the tool, copy a file from `backups/` to `data.db` (first rename the old `data.db`, `data.db-wal` and `data.db-shm`), then start it again.
