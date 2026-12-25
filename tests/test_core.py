@@ -1576,6 +1576,7 @@ class ExportTest(unittest.TestCase):
             _video("v1", 1_700_000_001, 100, description="=SUM(A1)", music="@mix"),
             _video("v2", 1_700_000_002, -7, description='Xin chào, "Việt"\nNam', music="-x"),
             _video("v3", 1_700_000_003, 0, description="+1 ok", music=" \t=1+1"),
+            _video("v4", 1_700_000_004, 0, description="a; =1+1;b=2; c-d", music="a\n=1+1\r\n@b"),
         ]
         db.finish_scan("demo", videos, full=False)
 
@@ -1590,7 +1591,7 @@ class ExportTest(unittest.TestCase):
         xlsx = [[cell.value for cell in row] for row in sheet.iter_rows()]
         self.assertEqual(rows[0], xlsx[0])
         self.assertEqual(rows[0][:2], ["Link", "Mô tả"])
-        self.assertEqual([row[0].rsplit("/", 1)[-1] for row in rows[1:]], ["v3", "v2", "v1"])
+        self.assertEqual([row[0].rsplit("/", 1)[-1] for row in rows[1:]], ["v4", "v3", "v2", "v1"])
         by_id = {row[0].rsplit("/", 1)[-1]: row for row in rows[1:]}
         self.assertEqual(by_id["v1"][1], "'=SUM(A1)")
         self.assertEqual(by_id["v1"][11], "'@mix")
@@ -1599,6 +1600,9 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(by_id["v2"][4], "-7")
         self.assertEqual(by_id["v3"][1], "'+1 ok")
         self.assertEqual(by_id["v3"][11], "' \t=1+1")   # leading blanks do not stop a formula
+        # Excel may split at `;` and at line breaks inside the text.
+        self.assertEqual(by_id["v4"][1], "a;' =1+1;b=2; c-d")
+        self.assertEqual(by_id["v4"][11], "a\n'=1+1\r\n'@b")
 
     def test_unknown_channel_is_404(self):
         client, _ = self._client("export-404")

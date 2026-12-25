@@ -368,11 +368,12 @@ class UiTest(unittest.TestCase):
         catch = "navigator.clipboard.writeText = async (t) => { window.copied = t; }"
         self.open_home()
         p.evaluate(catch)
-        p.evaluate("""() => copyStats(["=1+1", "+a", "-b", "@c", " \\t=2", "a\\tb\\nc", "x=1", null].map(
+        p.evaluate("""() => copyStats(["=1+1", "+a", "-b", "@c", " \\t=2", "a\\tb\\nc", "x=1", null, '"=1+1"', 'say "hi"'].map(
             (nickname) => ({ username: "demo", nickname, followers: -5, likes: 0, total_views: 7, er: 1.5 })))""")
         p.wait_for_function("window.copied")
         rows = [line.split("\t") for line in p.evaluate("window.copied").split("\n")]
-        self.assertEqual([r[1] for r in rows[1:]], ["'=1+1", "'+a", "'-b", "'@c", "'=2", "a b c", "x=1", ""])
+        self.assertEqual([r[1] for r in rows[1:]], ["'=1+1", "'+a", "'-b", "'@c", "'=2", "a b c", "x=1", "",
+                                                   '"""=1+1"""', '"say ""hi"""'])
         self.assertEqual({tuple(r[:1] + r[2:]) for r in rows[1:]}, {("demo", "-5", "0", "7", "", "", "1.5")})
         self.assertEqual({len(r) for r in rows}, {8})
 

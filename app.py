@@ -481,12 +481,14 @@ def export_videos(username: str):
     return _xlsx(f"video_{uid}_{datetime.now():%Y%m%d_%H%M}.xlsx", headers, data)
 
 
+FORMULA_START_RE = re.compile(r"(^|[;\r\n])(?=[^\S\r\n]*[=+\-@])")
+
+
 def _csv_cell(value):
-    # Spreadsheets treat text cells starting with = + - @ as formulas; numbers are left as is.
-    # Leading spaces do not stop them from doing so.
-    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-        return "'" + value
-    return value
+    # Spreadsheets treat text cells starting with = + - @ as formulas, also after blanks; numbers are left as is.
+    # Excel with Vietnamese settings splits at `;` and then no longer sees the quotes, so a cell can also start
+    # after a `;` or a line break inside the text.
+    return FORMULA_START_RE.sub(r"\1'", value) if isinstance(value, str) else value
 
 
 @app.get("/api/export/videos/{username}.csv")

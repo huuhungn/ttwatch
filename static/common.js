@@ -71,8 +71,13 @@ async function copyText(text, label = "Đã sao chép") {
 }
 
 // One line of cells to paste into Excel: a tab or line break would move the cells, and text that starts with
-// = + - @ would become a formula (same rule as _csv_cell in app.py). Numbers stay numbers.
-const excelRow = (cells) => cells.map((c) => (typeof c === "string" ? c.trim().replace(/\s+/g, " ").replace(/^(?=[=+\-@])/, "'") : c)).join("\t");
+// = + - @ would become a formula. Excel also takes off quotes around pasted text, so text with quotes gets its own.
+// Numbers stay numbers.
+const excelRow = (cells) => cells.map((c) => {
+  if (typeof c !== "string") return c;
+  const s = c.trim().replace(/\s+/g, " ").replace(/^(?=[=+\-@])/, "'");
+  return s.includes('"') ? `"${s.replaceAll('"', '""')}"` : s;
+}).join("\t");
 
 /** opt: { ms, action: { label, fn } } – action is shown as a button in the toast (e.g. Undo). */
 function toast(msg, type = "", opt = {}) {
