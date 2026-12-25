@@ -242,6 +242,8 @@ class UiTest(unittest.TestCase):
         p = self.page
         self.open_home()
         p.click("#btnImport")
+        p.fill("#importText", "username;group;note\n@newone;Nhóm Z;\n")
+        self.assertIn("CSV: 1", p.locator("#importInfo").inner_text())
         p.fill("#importText", "username,group,note\n@newone,Nhóm Z,thử nhập\n")
         self.assertIn("CSV", p.locator("#importInfo").inner_text())
         p.select_option('#importScan [data-k="type"]', "limit")

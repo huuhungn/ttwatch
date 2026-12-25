@@ -467,7 +467,7 @@ const importScan = mountScanOptions($("#importScan"), "scan-import");
 const importDetect = () => {
   const text = $("#importText").value;
   if (!text.trim()) return ($("#importInfo").textContent = "");
-  const csv = /^\s*(username|user|kênh|kenh|channel|link|url)\s*,/i.test(text);
+  const csv = /^\s*(username|user|kênh|kenh|channel|link|url)\s*[,;\t]/i.test(text);
   if (csv) {
     const rows = text.split(/\r?\n/).filter((l) => l.trim()).length - 1;
     $("#importInfo").textContent = `CSV: ${rows} dòng dữ liệu.`;
