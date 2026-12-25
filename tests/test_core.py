@@ -745,6 +745,8 @@ class ScrapeTest(unittest.TestCase):
         first = reply(0, items("1", has_more=True))
         cases = {
             "refused": [first, reply(5, {"statusCode": 10101})],
+            "refused-with-an-empty-list": [first, reply(5, {"statusCode": 10101, **items(has_more=False)})],
+            "cut-short": [first, reply(5, items(has_more=False))],
             "unreadable": [first, reply(5, ValueError("empty body")), reply(9, items("2", has_more=False))],
             "not-an-object": [first, reply(5, None)],
             "empty-list": [reply(0, items(has_more=False))],
@@ -757,11 +759,19 @@ class ScrapeTest(unittest.TestCase):
                 self.assertIsNone(channel["full_scan_at"])
                 self.assertIn("TikTok ngừng trả thêm", channel["message"])
 
-        # The page asks for the same cursor again and gets it: nothing is missing, so the scan is complete.
-        retried = [first, reply(5, ValueError("empty body")), reply(5, items("2", has_more=False))]
-        db, _ = _scrape("missing-retried", _Page(retried), {"mode": "scan"}, seed)
-        self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2"})
-        self.assertIsNotNone(db.get_channel("demo")["full_scan_at"])
+        # Every page arrived in the end (asked for twice, or closed by an empty page): the scan is complete.
+        cases = {
+            "retried": [first, reply(5, ValueError("empty body")), reply(5, items("2", has_more=False))],
+            "refused-duplicate": [first, reply(0, {"statusCode": 10101}), reply(5, items("2", has_more=False))],
+            "empty-last-page": [first, reply(5, items("2", has_more=True)), reply(9, items(has_more=False))],
+        }
+        for name, pages in cases.items():
+            with self.subTest(name):
+                db, _ = _scrape(f"whole-{name}", _Page(pages), {"mode": "scan"}, seed)
+                self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2"})
+                channel = db.get_channel("demo")
+                self.assertIsNotNone(channel["full_scan_at"])
+                self.assertEqual(channel["message"], "")
 
     def test_private_channel_has_no_videos(self):
         class Private(_Page):

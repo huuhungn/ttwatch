@@ -511,10 +511,11 @@ class Scraper:
             idle = 0
             has_more = True
             tail_time = None
-            unread = set()   # list pages (by cursor) TikTok answered without a usable list
+            read, unread = set(), set()   # list pages (by cursor) received, and answered without a usable list
+            last_empty = False
 
             def collect():
-                nonlocal done_responses, has_more, tail_time
+                nonlocal done_responses, has_more, tail_time, last_empty
                 new = 0
                 while done_responses < len(responses):
                     r = responses[done_responses]
@@ -524,11 +525,11 @@ class Scraper:
                         data = r.json()
                     except Exception:
                         data = None
-                    # Only an explicit hasMore says where the list ends; a refusal carries none.
-                    if not isinstance(data, dict) or "hasMore" not in data:
+                    # Only an answer without an error code and with an explicit hasMore says where the list ends.
+                    if not isinstance(data, dict) or data.get("statusCode") or "hasMore" not in data:
                         unread.add(cursor)
                         continue
-                    unread.discard(cursor)   # the page asked again and got it
+                    read.add(cursor)
                     batch = data.get("itemList") or []
                     for it in batch:
                         if it.get("id") and it["id"] not in seen:
@@ -537,6 +538,7 @@ class Scraper:
                             new += 1
                     if batch:
                         tail_time = _int(batch[-1].get("createTime"))
+                    last_empty = not batch
                     has_more = bool(data["hasMore"])
                 with self.lock:
                     if self.current:
@@ -583,8 +585,10 @@ class Scraper:
                 if limit:
                     videos = videos[:limit]
             is_full = job["mode"] == "scan" and not (limit or since or until)
-            # Deleting vanished videos needs the whole list: no page missing, and not an empty answer for a channel with videos.
-            complete = not has_more and not unread and bool(items or not video_count)
+            # Deleting vanished videos needs the whole list. An empty last page is how TikTok cuts a list short; the video
+            # count also includes hidden videos, so only a gap of more than a tenth counts as cut short.
+            cut_short = last_empty and len(items) < video_count * 0.9
+            complete = not has_more and not unread - read and not cut_short
             db.finish_scan(key, videos, full=is_full and complete)
 
             if job["mode"] == "quick":

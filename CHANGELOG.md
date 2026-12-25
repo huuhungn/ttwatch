@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Fixed
-- A full scan no longer deletes stored videos when TikTok refuses a page of the list, sends one that cannot be read, or answers with an empty list for a channel that has videos. The channel then says that TikTok stopped returning videos instead of looking complete.
+- A full scan no longer deletes stored videos when TikTok refuses a page of the list, sends one that cannot be read, or cuts the list short with an empty page. The channel then says that TikTok stopped returning videos instead of looking complete, also when the whole list came back empty.
 
 ## 0.6.0 — 2026-10-26
 
