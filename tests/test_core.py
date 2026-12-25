@@ -41,6 +41,7 @@ def _make_scraper():
     scraper._ctx_visible = None
     scraper._captcha_gave_up = 0.0
     scraper._flags = set()
+    scraper._unsaved = {}
     scraper.pacer = pacing.Pacer(pace=lambda: "normal")
     scraper.RETRY_DELAYS = (0, 0)
     return scraper
@@ -306,6 +307,57 @@ class SchemaVersionTest(unittest.TestCase):
             os.utime(path, (time.time() - 100 + i, time.time() - 100 + i))
         self.assertEqual(len(db.list_backups()), db.BACKUP_KEEP)
 
+    def test_failed_backups_do_not_push_good_ones_out(self):
+        import sqlite3
+
+        db = _fresh_db("backup-full-disk")
+        db.add_channels(["demo"])
+        good = [db.backup_now(f"good{i}") for i in range(db.BACKUP_KEEP)]
+        connect = sqlite3.connect
+
+        def full_disk(path, *args, **kwargs):
+            c = connect(path, *args, **kwargs)
+            if "backups" in str(path):
+                c.execute("PRAGMA max_page_count=2")   # SQLite then answers "database or disk is full"
+            return c
+
+        with mock.patch.object(db.sqlite3, "connect", full_disk):
+            for i in range(db.BACKUP_KEEP):
+                self.assertIsNone(db.backup_now(f"zz{i}"))
+        self.assertEqual({p.name for p in db.backup_dir().iterdir()}, {p.name for p in good})
+        # An empty file left by an older version is not a copy either.
+        (db.backup_dir() / "data-29990101-000000.db").touch()
+        self.assertEqual(set(db.list_backups()), set(good))
+        self.assertIsNotNone(db.backup_now())
+        self.assertEqual(len(set(db.list_backups()) & set(good)), db.BACKUP_KEEP - 1)
+
+    def test_backup_after_the_tool_was_closed_in_the_middle_of_one(self):
+        import sqlite3
+
+        db = _fresh_db("backup-killed")
+        db.add_channels(["demo"])
+        db.backup_dir().mkdir()
+        partial = db.backup_dir() / "partial.tmp"
+        # What a killed process leaves: a half-written file with its journal.
+        half = sqlite3.connect(db.DB_PATH.parent / "half.db")
+        half.execute("CREATE TABLE junk(x)")
+        half.commit()
+        half.execute("PRAGMA cache_size=1")
+        half.executemany("INSERT INTO junk VALUES(?)", [("x" * 4000,)] * 50)
+        for suffix in ("", "-journal"):
+            shutil.copy(f"{db.DB_PATH.parent / 'half.db'}{suffix}", f"{partial}{suffix}")
+        half.close()
+        self.assertEqual(db.list_backups(), [])
+        for leftover in ("journal", "garbage"):
+            with self.subTest(leftover):
+                path = db.backup_now(leftover)
+                copy = sqlite3.connect(path)
+                self.assertEqual(copy.execute("SELECT username FROM channels").fetchall(), [("demo",)])
+                self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                copy.close()
+                self.assertEqual([p.name for p in db.backup_dir().iterdir() if "partial" in p.name], [])
+            partial.write_text("half a file" * 1000, encoding="utf-8")
+
     def test_backup_failure_does_not_block_startup(self):
         db = _fresh_db("backup-fail")
         db.add_channels(["demo"])
@@ -314,6 +366,155 @@ class SchemaVersionTest(unittest.TestCase):
         self.assertIsNone(db.backup_now())
         db.init()
         self.assertTrue(db.channel_exists("demo"))
+
+
+class DatabaseErrorTest(unittest.TestCase):
+    """The database refuses reads or writes for a while (disk full, file locked by another program)."""
+
+    def setUp(self):
+        self.db = _fresh_db("db-error")
+        self.db.add_channels(["a", "b", "c"])
+        for u in ("a", "b", "c"):
+            self.db.set_status(u, "done")
+        self.scraper = _make_scraper()
+        self.scraper._scrape = lambda key, job: self.db.set_status(key, "done")
+
+    def status(self):
+        return {c["username"]: (c["status"], c["message"]) for c in self.db.list_channels()}
+
+    def run_queue(self, **broken):
+        """Run the queued jobs while functions of db raise for one channel; returns the sleeps."""
+        import sqlite3
+
+        slept = []
+
+        def wrap(real, bad):
+            def call(key, *args):
+                if key in bad:
+                    raise sqlite3.OperationalError("database or disk is full")
+                return real(key, *args)
+            return call
+
+        patches = [mock.patch.object(self.db, name, wrap(getattr(self.db, name), bad)) for name, bad in broken.items()]
+        with mock.patch("time.sleep", slept.append):
+            for p in patches:
+                p.start()
+            try:
+                threading.Thread(target=self.scraper._run, daemon=True).start()
+                self.assertTrue(_wait_until(lambda: self.scraper.last_batch, timeout=5), "the worker stopped")
+            finally:
+                for p in patches:
+                    p.stop()
+        return slept
+
+    def tick(self, count=1, clock=None):
+        """Let the auto-refresh loop wake up `count` times; `clock` is moved by its sleeps."""
+        class Stop(BaseException):
+            pass
+
+        ticks = []
+
+        def sleep(seconds):
+            if len(ticks) == count:
+                raise Stop
+            ticks.append(seconds)
+            if clock:
+                clock[0] += seconds
+
+        with mock.patch("time.sleep", sleep), mock.patch("time.time", (lambda: clock[0]) if clock else time.time):
+            with self.assertRaises(Stop):
+                self.scraper._auto_refresh_loop()
+
+    def test_queue_goes_on_and_the_channel_gets_the_error_later(self):
+        for name in ("set_status", "channel_exists", "get_channel"):
+            with self.subTest(name):
+                self.setUp()
+                self.scraper.enqueue(["a", "b", "c"], {"mode": "quick"})
+                slept = self.run_queue(**{name: ("a",)})
+                self.assertEqual(self.scraper.last_batch["done"], 3)
+                self.assertEqual(self.scraper.last_batch["errors"], 1)
+                self.assertIsNone(self.scraper.current)
+                self.assertGreater(sum(slept), 2 * 2.5 - 1, "no pause between the jobs")
+                self.assertEqual({self.status()[u][0] for u in ("b", "c")}, {"done"})
+                if name != "set_status":   # the message could be written: no need to wait for the loop
+                    self.assertEqual(self.status()["a"][0], "error")
+                self.tick()
+                self.assertEqual(self.status()["a"], ("error", "Lỗi: database or disk is full"))
+                self.assertEqual(self.scraper._unsaved, {})
+
+    def test_old_error_does_not_replace_the_result_of_a_newer_job(self):
+        self.scraper._unsaved = {"a": "old", "b": "old"}
+        self.scraper.enqueue(["a"], {"mode": "quick"})
+        self.scraper._save_errors()
+        self.assertEqual([self.status()[u][0] for u in ("a", "b")], ["queued", "error"])
+        self.run_queue()
+        self.assertEqual(self.status()["a"], ("done", ""))
+        self.assertEqual(self.scraper._unsaved, {})
+
+    def test_queued_label_that_cannot_be_written_does_not_stop_the_worker(self):
+        import sqlite3
+
+        real = self.db.set_status
+
+        def scrape(key, job):
+            real(key, "done")
+            if len(runs) == 0:
+                self.scraper.enqueue([key], {"mode": "quick"})
+            runs.append(key)
+
+        def set_status(key, status, message=""):
+            if status == "queued":
+                raise sqlite3.OperationalError("database is locked")
+            real(key, status, message)
+
+        runs = []
+        self.scraper._scrape = scrape
+        self.scraper.enqueue(["a"], {"mode": "quick"})
+        with mock.patch.object(self.db, "set_status", set_status):
+            self.run_queue()
+        self.assertEqual(runs, ["a", "a"])
+
+    def test_nothing_is_queued_when_the_database_refuses(self):
+        import sqlite3
+
+        with mock.patch.object(self.db, "set_status", side_effect=sqlite3.OperationalError("full")):
+            with self.assertRaises(sqlite3.Error):
+                self.scraper.enqueue(["a"], {"mode": "quick"})
+        self.assertEqual((self.scraper.pending, self.scraper.batch, self.scraper.jobs.qsize()), ({}, None, 0))
+
+    def test_pace_falls_back_to_normal(self):
+        import sqlite3
+
+        self.assertEqual(self.scraper._pace(), "normal")
+        self.db.set_settings({"scan_pace": "slow"})
+        self.assertEqual(self.scraper._pace(), "slow")
+        with mock.patch.object(self.db, "get_setting", side_effect=sqlite3.OperationalError("locked")):
+            self.assertEqual(self.scraper._pace(), "normal")
+
+    def test_auto_refresh_survives_an_error_and_retries_soon(self):
+        import sqlite3
+
+        self.db.set_settings({"auto_refresh_minutes": "10"})
+        clock = [time.time()]
+        names = [sqlite3.OperationalError("locked"), ["a"]]
+        with mock.patch.object(self.db, "all_usernames", side_effect=names):
+            self.tick(21, clock)   # 10 minutes and one more check
+        self.assertEqual(list(self.scraper.pending), ["a"])
+
+    def test_daily_backup_while_the_tool_stays_open(self):
+        clock = [time.time()]
+        first = self.db.backup_now()
+        os.utime(first, (clock[0], clock[0]))
+        self.tick(22 * 120 + 60, clock)   # 22.5 hours of 30-second steps
+        self.assertEqual(self.db.list_backups(), [first])
+        self.tick(2 * 120 + 5, clock)
+        self.assertEqual(len(self.db.list_backups()), 2)
+
+    def test_failing_backup_is_tried_once_an_hour(self):
+        clock = [time.time()]
+        with mock.patch.object(self.db, "backup_now", return_value=None) as backup:
+            self.tick(5 * 120 + 1, clock)
+        self.assertEqual(backup.call_count, 5)
 
 
 class JobTest(unittest.TestCase):
