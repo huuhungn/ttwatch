@@ -498,6 +498,29 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(rows[1][1:], ["12", "3", "1", "99"])
         self.assertEqual(client.get("/api/export/history/ghost.csv").status_code, 404)
 
+    def test_history_csv_export_has_every_snapshot(self):
+        client, db = _client("api-history-csv-long")
+        db.add_channels(["demo"])
+        with db._conn() as c:
+            c.executemany("INSERT INTO snapshots(username, ts, followers) VALUES('demo', ?, ?)",
+                          [(NOW + i * 3600, i) for i in range(1200)])
+        rows = list(csv.reader(io.StringIO(client.get("/api/export/history/demo.csv").content.decode("utf-8-sig"))))
+        self.assertEqual([r[1] for r in rows[1:]], [str(i) for i in range(1200)])
+
+    def test_excel_export_survives_control_characters_and_formula_like_text(self):
+        from openpyxl import load_workbook
+
+        client, db = _client("api-xlsx-odd-text")
+        db.add_channels(["demo"])
+        db.save_channel_info("demo", {"unique_id": "demo", "nickname": "a\x0bb", "bio": "=SUM(1)"})
+        db.finish_scan("demo", [_video("2", create_time=200, description="=1+1"),
+                                _video("1", create_time=100, description="x\x00y\nz")], full=True)
+        videos = load_workbook(io.BytesIO(client.get("/api/export/videos/demo.xlsx").content)).active
+        self.assertEqual([(c.value, c.data_type) for c in videos["B"][1:]], [("=1+1", "s"), ("xy\nz", "s")])
+        self.assertEqual(videos["E2"].data_type, "n")
+        channels = load_workbook(io.BytesIO(client.get("/api/export/channels.xlsx").content)).active
+        self.assertEqual([(channels[c].value, channels[c].data_type) for c in ("B2", "W2")], [("ab", "s"), ("=SUM(1)", "s")])
+
 
 if __name__ == "__main__":
     unittest.main()
