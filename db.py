@@ -211,9 +211,10 @@ def finish_scan(key, videos, full):
         for v in videos:
             old = c.execute("SELECT play, updated_at FROM videos WHERE id=?", (v["id"],)).fetchone()
             if old:
-                c.execute("""UPDATE videos SET description=?, duration=?, cover=?, play=?, digg=?, comment=?,
+                # The username too: a channel renamed on TikTok keeps its video ids under the new name.
+                c.execute("""UPDATE videos SET username=?, description=?, duration=?, cover=?, play=?, digg=?, comment=?,
                              share=?, collect=?, music=?, is_ad=?, prev_play=?, prev_ts=?, updated_at=? WHERE id=?""",
-                          (v["description"], v["duration"], v["cover"], v["play"], v["digg"], v["comment"],
+                          (key, v["description"], v["duration"], v["cover"], v["play"], v["digg"], v["comment"],
                            v["share"], v["collect"], v["music"], v["is_ad"], old["play"], old["updated_at"], now, v["id"]))
             else:
                 c.execute("""INSERT INTO videos(id, username, description, create_time, duration, cover, play, digg,

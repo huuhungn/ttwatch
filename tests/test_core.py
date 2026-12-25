@@ -719,6 +719,20 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual([v["id"] for v in db.list_videos("demo")], ["a", "b", "c"])
         self.assertIsNone(db.get_channel("demo")["full_scan_at"])
 
+    def test_renamed_channel_takes_its_videos_along(self):
+        # TikTok keeps the video ids when a channel changes its username; the old name stays in the list.
+        def seed(db):
+            db.add_channels(["old_name"])
+            db.finish_scan("old_name", [_video("1", play=4), _video("2")], full=True)
+
+        page = _Page([_item_list(("1", 100, 9), ("2", 200, 3))])
+        db, _ = _scrape("renamed", page, {"mode": "scan"}, seed)
+        self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2"})
+        self.assertEqual({c["username"]: c["total_views"] for c in db.list_channels()}["demo"], 12)
+        # Removing the old name must not take the videos away from the new one, and the view history is kept.
+        db.delete_channels(["old_name"])
+        self.assertEqual({v["id"]: v["prev_play"] for v in db.list_videos("demo")}, {"1": 4, "2": 1})
+
     def test_full_scan_removes_vanished_videos_only_when_complete(self):
         def seed(db):
             db.finish_scan("demo", [_video("gone")], full=False)
