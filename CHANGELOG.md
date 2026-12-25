@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A full scan no longer deletes stored videos when TikTok refuses a page of the list, sends one that cannot be read, or ends it with an empty page before the channel's video count is reached. The channel then shows that TikTok stopped returning videos, or how many videos the scan read, instead of looking complete.
+
 ## 0.6.0 — 2026-10-26
 
 ### Added
