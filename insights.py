@@ -31,8 +31,8 @@ def _downsample(rows, limit=MAX_POINTS):
     return [rows[i] for i in picked]
 
 
-def history(username, days=None, now=None):
-    """Snapshot series of one channel, oldest to newest."""
+def history(username, days=None, now=None, limit=MAX_POINTS):
+    """Snapshot series of one channel, oldest to newest, thinned out to `limit` points (None = every snapshot)."""
     key = username.lower()
     now = int(now or time.time())
     sql = "SELECT ts, followers, likes, video_count, total_views FROM snapshots WHERE username=?"
@@ -42,7 +42,7 @@ def history(username, days=None, now=None):
         args.append(now - int(days) * DAY)
     with db._lock, db._conn() as c:
         rows = [dict(r) for r in c.execute(sql + " ORDER BY ts, id", args)]
-    return _downsample(rows)
+    return _downsample(rows, limit) if limit else rows
 
 
 def sparklines(days=30, points=24, now=None):

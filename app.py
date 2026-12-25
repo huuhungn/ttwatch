@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -401,7 +402,7 @@ def export_history_csv(username: str):
     out = io.StringIO(newline="")
     w = csv.writer(out)
     w.writerow(["Thời điểm", "Follow", "Lượt thích", "Số video", "Tổng view"])
-    for p in insights.history(username):
+    for p in insights.history(username, limit=None):
         w.writerow([_ts(p["ts"]), p["followers"], p["likes"], p["video_count"], p["total_views"]])
     return Response(out.getvalue().encode("utf-8-sig"), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="lich_su_{username.lower()}.csv"'})
@@ -411,6 +412,10 @@ def _ts(v):
     return datetime.fromtimestamp(v).strftime("%d/%m/%Y %H:%M") if v else ""
 
 
+# Characters an Excel file cannot hold: openpyxl refuses the control characters, U+FFFE and U+FFFF damage the file.
+XLSX_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
 def _xlsx(name, headers, rows):
     wb = Workbook()
     ws = wb.active
@@ -418,7 +423,11 @@ def _xlsx(name, headers, rows):
     for c in ws[1]:
         c.font = Font(bold=True)
     for r in rows:
-        ws.append(r)
+        ws.append([XLSX_ILLEGAL_RE.sub("", v) if isinstance(v, str) else v for v in r])
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            if isinstance(c.value, str):
+                c.data_type = "s"   # a caption that starts with "=" is text, not a formula
     ws.freeze_panes = "A2"
     for col in ws.columns:
         width = max(len(str(c.value or "")) for c in list(col)[:200])
