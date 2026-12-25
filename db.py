@@ -207,13 +207,19 @@ def save_channel_info(key, info):
 
 def finish_scan(key, videos, full):
     now = int(time.time())
+    touched = {key}
     with _lock, _conn() as c:
         for v in videos:
-            old = c.execute("SELECT play, updated_at FROM videos WHERE id=?", (v["id"],)).fetchone()
+            old = c.execute("SELECT username, play, updated_at FROM videos WHERE id=?", (v["id"],)).fetchone()
             if old:
-                c.execute("""UPDATE videos SET description=?, duration=?, cover=?, play=?, digg=?, comment=?,
+                # A channel renamed on TikTok keeps its video ids: they move to the new name. A video TikTok lists under
+                # several channels has another author and stays where it is.
+                owner = key if (v.get("author") or "").lower() == key else old["username"]
+                if owner != old["username"]:
+                    touched.add(old["username"])
+                c.execute("""UPDATE videos SET username=?, description=?, duration=?, cover=?, play=?, digg=?, comment=?,
                              share=?, collect=?, music=?, is_ad=?, prev_play=?, prev_ts=?, updated_at=? WHERE id=?""",
-                          (v["description"], v["duration"], v["cover"], v["play"], v["digg"], v["comment"],
+                          (owner, v["description"], v["duration"], v["cover"], v["play"], v["digg"], v["comment"],
                            v["share"], v["collect"], v["music"], v["is_ad"], old["play"], old["updated_at"], now, v["id"]))
             else:
                 c.execute("""INSERT INTO videos(id, username, description, create_time, duration, cover, play, digg,
@@ -226,11 +232,13 @@ def finish_scan(key, videos, full):
             if ids:
                 c.execute(f"DELETE FROM videos WHERE username=? AND id NOT IN ({','.join('?' * len(ids))})", (key, *ids))
             c.execute("UPDATE channels SET full_scan_at=? WHERE username=?", (now, key))
-        ch = c.execute("SELECT followers, likes, video_count FROM channels WHERE username=?", (key,)).fetchone()
-        total = c.execute("SELECT COALESCE(SUM(play),0) t FROM videos WHERE username=?", (key,)).fetchone()["t"]
-        if ch:
-            c.execute("INSERT INTO snapshots(username, ts, followers, likes, video_count, total_views) VALUES(?,?,?,?,?,?)",
-                      (key, now, ch["followers"], ch["likes"], ch["video_count"], total))
+        # Also for the name that lost its videos, or the overview would count their views twice.
+        for name in touched:
+            ch = c.execute("SELECT followers, likes, video_count FROM channels WHERE username=?", (name,)).fetchone()
+            total = c.execute("SELECT COALESCE(SUM(play),0) t FROM videos WHERE username=?", (name,)).fetchone()["t"]
+            if ch:
+                c.execute("INSERT INTO snapshots(username, ts, followers, likes, video_count, total_views) VALUES(?,?,?,?,?,?)",
+                          (name, now, ch["followers"], ch["likes"], ch["video_count"], total))
 
 
 def list_channels():

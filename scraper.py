@@ -781,6 +781,7 @@ def _video_row(it, username):
     return {
         "id": it["id"],
         "username": username,
+        "author": (it.get("author") or {}).get("uniqueId") or "",
         "description": it.get("desc") or "",
         "create_time": _int(it.get("createTime")),
         "duration": _int(video.get("duration")),

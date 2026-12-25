@@ -4,6 +4,7 @@
 
 ### Fixed
 - A full scan no longer deletes stored videos when TikTok refuses a page of the list, sends one that cannot be read, or ends it with an empty page before the channel's video count is reached. The channel then shows that TikTok stopped returning videos, or how many videos the scan read, instead of looking complete.
+- A channel that changed its username on TikTok takes its videos and their view history along: add it under the new name and scan it, and every video the scan reads moves over. Before, the videos stayed with the old name, the new one showed none, and deleting the old name deleted them.
 
 ## 0.6.0 — 2026-10-26
 

@@ -645,11 +645,12 @@ class _Context:
         return self.page
 
 
-def _item_list(*items, has_more=False):
+def _item_list(*items, has_more=False, author=None):
     return _Response(
         "https://www.tiktok.com/api/post/item_list?cursor=0",
         {"hasMore": has_more, "itemList": [
-            {"id": i[0], "desc": "", "createTime": i[1], "stats": {"playCount": i[2]}, "video": {}} for i in items
+            {"id": i[0], "desc": "", "createTime": i[1], "stats": {"playCount": i[2]}, "video": {},
+             "author": {"uniqueId": author} if author else None} for i in items
         ]},
     )
 
@@ -718,6 +719,38 @@ class ScrapeTest(unittest.TestCase):
         db, _ = _scrape("since", page, {"mode": "scan", "since": 600})
         self.assertEqual([v["id"] for v in db.list_videos("demo")], ["a", "b", "c"])
         self.assertIsNone(db.get_channel("demo")["full_scan_at"])
+
+    def test_renamed_channel_takes_its_videos_along(self):
+        # TikTok keeps the video ids when a channel changes its username; the old name stays in the list.
+        def seed(db):
+            db.add_channels(["old_name"])
+            db.finish_scan("old_name", [_video("1", play=4), _video("2")], full=True)
+
+        page = _Page([_item_list(("1", 100, 9), ("2", 200, 3), author="Demo")])
+        db, _ = _scrape("renamed", page, {"mode": "scan"}, seed)
+        self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2"})
+        self.assertEqual({c["username"]: c["total_views"] for c in db.list_channels()}, {"demo": 12, "old_name": None})
+        import insights
+        over = insights.overview()
+        self.assertEqual(over["series"][-1]["total_views"], over["totals"]["total_views"])   # not counted twice
+        # Removing the old name must not take the videos away from the new one, and the view history is kept.
+        db.delete_channels(["old_name"])
+        self.assertEqual({v["id"]: v["prev_play"] for v in db.list_videos("demo")}, {"1": 4, "2": 1})
+
+    def test_video_of_another_author_stays_with_its_channel(self):
+        # The same id can be listed under two tracked channels: only a renamed author moves it.
+        def seed(db):
+            db.add_channels(["partner"])
+            db.finish_scan("partner", [_video("1", play=4)], full=True)
+
+        for author in ("partner", None):
+            with self.subTest(author):
+                page = _Page([_item_list(("1", 100, 9), author=author)])
+                db, _ = _scrape(f"shared-{author}", page, {"mode": "scan"}, seed)
+                self.assertEqual([v["play"] for v in db.list_videos("partner")], [9])
+                self.assertEqual(db.list_videos("demo"), [])
+                with db._conn() as c:   # nothing moved, so scanning demo adds no snapshot for the partner
+                    self.assertEqual(c.execute("SELECT COUNT(*) FROM snapshots WHERE username='partner'").fetchone()[0], 1)
 
     def test_full_scan_removes_vanished_videos_only_when_complete(self):
         def seed(db):
