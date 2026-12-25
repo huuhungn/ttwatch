@@ -778,6 +778,7 @@ class ScrapeTest(unittest.TestCase):
         first = reply(0, items("1", has_more=True))
         cases = {
             "refused": [first, reply(5, {"statusCode": 10101})],
+            "no-has-more": [reply(0, {"itemList": [{"id": "1", "createTime": 100}]})],
             "refused-with-an-empty-list": [first, reply(5, {"statusCode": 10101, **items(has_more=False)})],
             "unreadable": [first, reply(5, ValueError("empty body")), reply(9, items("2", has_more=False))],
             "not-an-object": [first, reply(5, None)],

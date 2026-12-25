@@ -7,13 +7,19 @@ import json
 import re
 import statistics
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import db
 
 DAY = 86400
 METRICS = ("followers", "likes", "video_count", "total_views")
 MAX_POINTS = 500
+
+
+def _day_end(ts):
+    """Last second of the local calendar day of `ts` (days are 23 or 25 hours long when the clock changes)."""
+    day = datetime.fromtimestamp(ts).date()
+    return int(datetime.combine(day + timedelta(days=1), datetime.min.time()).timestamp()) - 1
 
 
 def _downsample(rows, limit=MAX_POINTS):
@@ -145,18 +151,17 @@ def overview(now=None, stale_days=3, top=10):
         gainers[label] = {"followers": by_followers[:top], "views": by_views[:top]}
 
     # Daily follower/view totals: each channel contributes its end-of-day snapshot, carried forward until a new one appears.
-    day_keys = sorted({r["ts"] // DAY for rows in snaps.values() for r in rows})
     series = []
     last_value = {}
     per_day = {}
     for user, rows in snaps.items():
         for r in rows:
-            per_day.setdefault(r["ts"] // DAY, {})[user] = r
-    for d in day_keys:
+            per_day.setdefault(min(_day_end(r["ts"]), now), {})[user] = r   # today is not over yet
+    for d in sorted(per_day):
         for user, r in per_day[d].items():
             last_value[user] = r
         series.append({
-            "ts": (d + 1) * DAY - 1,
+            "ts": d,
             "followers": sum(v["followers"] or 0 for v in last_value.values()),
             "total_views": sum(v["total_views"] or 0 for v in last_value.values()),
         })
@@ -251,10 +256,12 @@ def channel_insights(username, now=None):
     heatmap = [[{"count": len(c), "avg_views": round(statistics.fmean(c)) if c else 0} for c in row] for row in cells]
 
     weeks = {}
-    week_now = now // (7 * DAY)
+    today = datetime.fromtimestamp(now).date()
     for v in vids:
         if v["create_time"]:
-            w = week_now - v["create_time"] // (7 * DAY)
+            day = datetime.fromtimestamp(v["create_time"]).date()
+            monday = day - timedelta(days=day.weekday())   # weeks start on Monday, as in the posting-time heatmap
+            w = (today - monday).days // 7
             if 0 <= w < 12:
                 weeks[w] = weeks.get(w, 0) + 1
     weekly = [{"weeks_ago": w, "posts": weeks.get(w, 0)} for w in range(11, -1, -1)]

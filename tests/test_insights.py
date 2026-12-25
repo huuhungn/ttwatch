@@ -160,6 +160,25 @@ class OverviewTest(unittest.TestCase):
         s = self.insights.overview(now=NOW)["series"]
         self.assertEqual([p["followers"] for p in s], [100, 110, 160])
 
+    def test_series_points_carry_the_local_day_of_their_snapshots(self):
+        db = _fresh_db("overview-local-days")
+        db.add_channels(["a"])
+        # Early and late on each local day: a UTC day splits or shifts some of them in most time zones.
+        for day in (13, 14, 15):
+            for hour in (1, 12, 22):
+                if (day, hour) != (15, 22):
+                    _snap(db, "a", int(datetime(2026, 1, day, hour).timestamp()), day * 100 + hour)
+        now = int(datetime(2026, 1, 15, 13).timestamp())
+        s = self.insights.overview(now=now)["series"]
+        self.assertEqual([datetime.fromtimestamp(p["ts"]).day for p in s], [13, 14, 15])
+        self.assertEqual([p["followers"] for p in s], [1322, 1422, 1512])
+        self.assertEqual(s[-1]["ts"], now)   # never in the future
+        # The clock of the computer was ahead for a while: those snapshots join today's point.
+        for days in (1, 2):
+            _snap(db, "a", now + days * DAY, 2000 + days)
+        s = self.insights.overview(now=now)["series"]
+        self.assertEqual([p["followers"] for p in s], [1322, 1422, 2002])
+
     def test_empty_database(self):
         _fresh_db("overview-empty")
         o = self.insights.overview(now=NOW)
@@ -193,6 +212,16 @@ class ChannelInsightsTest(unittest.TestCase):
         self.assertEqual(out["top"][0]["id"], "v5")
         self.assertEqual(sum(w["posts"] for w in out["weekly"]), 6)
         self.assertEqual(len(out["weekly"]), 12)
+
+    def test_weeks_start_on_monday_local_time(self):
+        import insights
+
+        db = _fresh_db("insights-weeks")
+        db.add_channels(["demo"])
+        when = {"this-mon": (2026, 1, 12, 0), "this-wed": (2026, 1, 14, 9), "last-sun": (2026, 1, 11, 23), "last-mon": (2026, 1, 5, 0)}
+        db.finish_scan("demo", [_video(k, create_time=int(datetime(*v).timestamp())) for k, v in when.items()], full=True)
+        out = insights.channel_insights("demo", now=int(datetime(2026, 1, 16, 12).timestamp()))   # a Friday
+        self.assertEqual({w["weeks_ago"]: w["posts"] for w in out["weekly"] if w["posts"]}, {0: 2, 1: 2})
 
     def test_few_videos_have_no_outperformers_and_empty_is_safe(self):
         import insights
