@@ -256,12 +256,12 @@ def channel_insights(username, now=None):
     heatmap = [[{"count": len(c), "avg_views": round(statistics.fmean(c)) if c else 0} for c in row] for row in cells]
 
     weeks = {}
-    this_week = datetime.fromtimestamp(now).date()
-    this_week -= timedelta(days=this_week.weekday())   # Monday, as in the posting-time heatmap
+    today = datetime.fromtimestamp(now).date()
     for v in vids:
         if v["create_time"]:
             day = datetime.fromtimestamp(v["create_time"]).date()
-            w = (this_week - day + timedelta(days=day.weekday())).days // 7
+            monday = day - timedelta(days=day.weekday())   # weeks start on Monday, as in the posting-time heatmap
+            w = (today - monday).days // 7
             if 0 <= w < 12:
                 weeks[w] = weeks.get(w, 0) + 1
     weekly = [{"weeks_ago": w, "posts": weeks.get(w, 0)} for w in range(11, -1, -1)]
