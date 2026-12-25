@@ -514,7 +514,7 @@ class ApiTest(unittest.TestCase):
         db.add_channels(["demo"])
         db.save_channel_info("demo", {"unique_id": "demo", "nickname": "a\x0bb", "bio": "=SUM(1)"})
         db.finish_scan("demo", [_video("2", create_time=200, description="=1+1"),
-                                _video("1", create_time=100, description="x\x00y\nz")], full=True)
+                                _video("1", create_time=100, description="x\x00y\nz\uffff")], full=True)
         videos = load_workbook(io.BytesIO(client.get("/api/export/videos/demo.xlsx").content)).active
         self.assertEqual([(c.value, c.data_type) for c in videos["B"][1:]], [("=1+1", "s"), ("xy\nz", "s")])
         self.assertEqual(videos["E2"].data_type, "n")

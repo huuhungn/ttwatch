@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -20,7 +21,6 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from openpyxl import Workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font
 from pydantic import BaseModel
 
@@ -412,6 +412,10 @@ def _ts(v):
     return datetime.fromtimestamp(v).strftime("%d/%m/%Y %H:%M") if v else ""
 
 
+# Characters an Excel file cannot hold: openpyxl refuses the control characters, U+FFFE and U+FFFF damage the file.
+XLSX_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
 def _xlsx(name, headers, rows):
     wb = Workbook()
     ws = wb.active
@@ -419,8 +423,7 @@ def _xlsx(name, headers, rows):
     for c in ws[1]:
         c.font = Font(bold=True)
     for r in rows:
-        # Excel cannot store control characters, and openpyxl refuses the whole file over one of them.
-        ws.append([ILLEGAL_CHARACTERS_RE.sub("", v) if isinstance(v, str) else v for v in r])
+        ws.append([XLSX_ILLEGAL_RE.sub("", v) if isinstance(v, str) else v for v in r])
     for row in ws.iter_rows(min_row=2):
         for c in row:
             if isinstance(c.value, str):
