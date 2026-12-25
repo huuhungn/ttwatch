@@ -8,6 +8,7 @@
 - Overview charts and *posts per week* follow the days and weeks of your time zone. Before, the last point of the overview charts was dated the next morning in Vietnam, scans before 07:00 counted for the day before, and "this week" began on Thursday at 07:00.
 - Exports: one control character in a caption, name or bio no longer makes the Excel export fail, text that starts with `=` stays text instead of becoming a formula, and the history CSV of a channel holds every snapshot instead of at most 500.
 - Importing a CSV file whose columns are separated by `;` or tabs (what Excel saves with Vietnamese regional settings) reads the channels, groups and notes. Before, it added channels named `username`, `group`, `note` and one for every word in the group and note columns.
+- The channel table and *Tổng quan* stay fast with a long history: the table no longer looks up the previous update once per stored snapshot. With 100 channels and 3,000 updates each it takes about 5 ms instead of 400 ms, and the overview about 0.5 s instead of 1.7 s.
 
 ## 0.6.0 — 2026-10-26
 
