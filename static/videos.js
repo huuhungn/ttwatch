@@ -60,8 +60,8 @@ function showMenu(x, y, sel) {
 
 function copyStats(rows) {
   const head = ["Link", "Mô tả", "Ngày đăng", "View", "Tim", "Bình luận", "Chia sẻ", "Lưu"];
-  const lines = rows.map((v) => [videoUrl(v), (v.description || "").replace(/\s+/g, " "), new Date(v.create_time * 1000).toLocaleString("vi-VN"), v.play, v.digg, v.comment, v.share, v.collect].join("\t"));
-  copyText([head.join("\t"), ...lines].join("\n"), `Đã sao chép số liệu ${rows.length} video`);
+  const lines = rows.map((v) => excelRow([videoUrl(v), v.description || "", new Date(v.create_time * 1000).toLocaleString("vi-VN"), v.play, v.digg, v.comment, v.share, v.collect]));
+  copyText([excelRow(head), ...lines].join("\n"), `Đã sao chép số liệu ${rows.length} video`);
 }
 
 let summaryKey = "";

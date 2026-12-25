@@ -363,6 +363,28 @@ class UiTest(unittest.TestCase):
             bad = p.evaluate(script)
             self.assertEqual(bad, [], f"contrast below 4.5:1 in the {theme} theme")
 
+    def test_copied_statistics_hold_no_formulas_and_keep_their_columns(self):
+        p = self.page
+        catch = "navigator.clipboard.writeText = async (t) => { window.copied = t; }"
+        self.open_home()
+        p.evaluate(catch)
+        p.evaluate("""() => copyStats(["=1+1", "+a", "-b", "@c", " \\t=2", "a\\tb\\nc", "x=1", null, '"=1+1"', 'say "hi"'].map(
+            (nickname) => ({ username: "demo", nickname, followers: -5, likes: 0, total_views: 7, er: 1.5 })))""")
+        p.wait_for_function("window.copied")
+        rows = [line.split("\t") for line in p.evaluate("window.copied").split("\n")]
+        self.assertEqual([r[1] for r in rows[1:]], ["'=1+1", "'+a", "'-b", "'@c", "'=2", "a b c", "x=1", "",
+                                                   '"""=1+1"""', '"say ""hi"""'])
+        self.assertEqual({tuple(r[:1] + r[2:]) for r in rows[1:]}, {("demo", "-5", "0", "7", "", "", "1.5")})
+        self.assertEqual({len(r) for r in rows}, {8})
+
+        p.goto(self.base + "/videos?u=alpha")
+        p.wait_for_selector("#table tbody tr")
+        p.evaluate(catch)
+        p.evaluate("""() => copyStats([{ id: "1", description: "=1+1\\nx", create_time: 1, play: 3, digg: 0, comment: 0, share: 0, collect: 0 }])""")
+        p.wait_for_function("window.copied")
+        rows = [line.split("\t") for line in p.evaluate("window.copied").split("\n")]
+        self.assertEqual((len(rows), rows[1][1], rows[1][3:]), (2, "'=1+1 x", ["3", "0", "0", "0", "0"]))
+
     def test_videos_page_summary_and_star(self):
         p = self.page
         p.goto(self.base + "/videos?u=alpha")
