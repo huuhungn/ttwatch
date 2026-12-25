@@ -565,6 +565,8 @@ class _Response:
         self._payload = payload
 
     def json(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
         return self._payload
 
 
@@ -729,6 +731,37 @@ class ScrapeTest(unittest.TestCase):
         db, _ = _scrape("full-partial", _Page(pages), {"mode": "scan"}, seed)
         self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "gone"})
         self.assertIn("TikTok ngừng trả thêm", db.get_channel("demo")["message"])
+
+    def test_full_scan_keeps_videos_when_a_page_of_the_list_is_missing(self):
+        def seed(db):
+            db.finish_scan("demo", [_video("1"), _video("old")], full=False)
+
+        def reply(cursor, payload):
+            return _Response(f"https://www.tiktok.com/api/post/item_list?cursor={cursor}", payload)
+
+        def items(*ids, has_more):
+            return {"hasMore": has_more, "itemList": [{"id": i, "createTime": 100} for i in ids]}
+
+        first = reply(0, items("1", has_more=True))
+        cases = {
+            "refused": [first, reply(5, {"statusCode": 10101})],
+            "unreadable": [first, reply(5, ValueError("empty body")), reply(9, items("2", has_more=False))],
+            "not-an-object": [first, reply(5, None)],
+            "empty-list": [reply(0, items(has_more=False))],
+        }
+        for name, pages in cases.items():
+            with self.subTest(name):
+                db, _ = _scrape(f"missing-{name}", _Page(pages), {"mode": "scan"}, seed)
+                self.assertIn("old", [v["id"] for v in db.list_videos("demo")])
+                channel = db.get_channel("demo")
+                self.assertIsNone(channel["full_scan_at"])
+                self.assertIn("TikTok ngừng trả thêm", channel["message"])
+
+        # The page asks for the same cursor again and gets it: nothing is missing, so the scan is complete.
+        retried = [first, reply(5, ValueError("empty body")), reply(5, items("2", has_more=False))]
+        db, _ = _scrape("missing-retried", _Page(retried), {"mode": "scan"}, seed)
+        self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2"})
+        self.assertIsNotNone(db.get_channel("demo")["full_scan_at"])
 
     def test_private_channel_has_no_videos(self):
         class Private(_Page):

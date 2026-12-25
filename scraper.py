@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 
 from playwright.sync_api import sync_playwright
@@ -510,6 +511,7 @@ class Scraper:
             idle = 0
             has_more = True
             tail_time = None
+            unread = set()   # list pages (by cursor) TikTok answered without a usable list
 
             def collect():
                 nonlocal done_responses, has_more, tail_time
@@ -517,10 +519,16 @@ class Scraper:
                 while done_responses < len(responses):
                     r = responses[done_responses]
                     done_responses += 1
+                    cursor = urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get("cursor", [""])[0]
                     try:
                         data = r.json()
                     except Exception:
+                        data = None
+                    # Only an explicit hasMore says where the list ends; a refusal carries none.
+                    if not isinstance(data, dict) or "hasMore" not in data:
+                        unread.add(cursor)
                         continue
+                    unread.discard(cursor)   # the page asked again and got it
                     batch = data.get("itemList") or []
                     for it in batch:
                         if it.get("id") and it["id"] not in seen:
@@ -529,7 +537,7 @@ class Scraper:
                             new += 1
                     if batch:
                         tail_time = _int(batch[-1].get("createTime"))
-                    has_more = bool(data.get("hasMore"))
+                    has_more = bool(data["hasMore"])
                 with self.lock:
                     if self.current:
                         self.current["videos"] = len(items)
@@ -575,11 +583,13 @@ class Scraper:
                 if limit:
                     videos = videos[:limit]
             is_full = job["mode"] == "scan" and not (limit or since or until)
-            db.finish_scan(key, videos, full=is_full and not has_more)
+            # Deleting vanished videos needs the whole list: no page missing, and not an empty answer for a channel with videos.
+            complete = not has_more and not unread and bool(items or not video_count)
+            db.finish_scan(key, videos, full=is_full and complete)
 
             if job["mode"] == "quick":
                 note = ""
-            elif has_more and not enough():
+            elif not complete and not enough():
                 self._flags.add(pacing.BLOCKED)
                 note = f"{describe_job(job)}: mới lấy được {len(videos)} video – TikTok ngừng trả thêm, thử quét lại sau"
             elif is_full:
