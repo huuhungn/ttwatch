@@ -163,7 +163,7 @@ class OverviewTest(unittest.TestCase):
     def test_series_points_carry_the_local_day_of_their_snapshots(self):
         db = _fresh_db("overview-local-days")
         db.add_channels(["a"])
-        # One snapshot late and one early on each local day: a UTC day would split or shift some of them in any time zone.
+        # Early and late on each local day: a UTC day splits or shifts some of them in most time zones.
         for day in (13, 14, 15):
             for hour in (1, 12, 22):
                 if (day, hour) != (15, 22):
@@ -173,6 +173,11 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual([datetime.fromtimestamp(p["ts"]).day for p in s], [13, 14, 15])
         self.assertEqual([p["followers"] for p in s], [1322, 1422, 1512])
         self.assertEqual(s[-1]["ts"], now)   # never in the future
+        # The clock of the computer was ahead for a while: those snapshots join today's point.
+        for days in (1, 2):
+            _snap(db, "a", now + days * DAY, 2000 + days)
+        s = self.insights.overview(now=now)["series"]
+        self.assertEqual([p["followers"] for p in s], [1322, 1422, 2002])
 
     def test_empty_database(self):
         _fresh_db("overview-empty")

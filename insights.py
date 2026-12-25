@@ -156,12 +156,12 @@ def overview(now=None, stale_days=3, top=10):
     per_day = {}
     for user, rows in snaps.items():
         for r in rows:
-            per_day.setdefault(_day_end(r["ts"]), {})[user] = r
+            per_day.setdefault(min(_day_end(r["ts"]), now), {})[user] = r   # today is not over yet
     for d in sorted(per_day):
         for user, r in per_day[d].items():
             last_value[user] = r
         series.append({
-            "ts": min(d, now),  # today is not over yet
+            "ts": d,
             "followers": sum(v["followers"] or 0 for v in last_value.values()),
             "total_views": sum(v["total_views"] or 0 for v in last_value.values()),
         })
