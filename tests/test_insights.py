@@ -471,6 +471,17 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(db.get_channel("one")["group_name"], "Nhóm B")
         self.assertEqual(db.get_channel("five")["group_name"], "")
 
+    def test_import_csv_with_semicolons_or_tabs(self):
+        # Excel saves CSV this way when the comma is the decimal separator, as in Vietnamese regional settings.
+        for name, sep in (("semicolon", ";"), ("tab", "\t")):
+            with self.subTest(name):
+                client, db = _client(f"api-import-{name}")
+                text = "username;group;note\r\n@four;Nhóm A;một, hai\r\nfive;;\r\n".replace(";", sep)
+                res = client.post("/api/import/channels", json={"text": text}).json()
+                self.assertEqual((res["added"], res["invalid"], res["meta"]), (["four", "five"], [], 1))
+                self.assertEqual(db.get_channel("four")["group_name"], "Nhóm A")
+                self.assertEqual(db.get_channel("four")["note"], "một, hai")
+
     def test_backup_download_is_a_valid_database(self):
         client, db = _client("api-backup")
         db.add_channels(["demo"])

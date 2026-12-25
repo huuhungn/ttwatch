@@ -336,7 +336,9 @@ class ImportReq(BaseModel):
 @app.post("/api/import/channels")
 async def import_channels(req: ImportReq):
     """Import a channel list. With a CSV header row (username,group,note), group and note are imported too."""
-    rows = list(csv.reader(io.StringIO(req.text)))
+    # Excel writes `;` between the columns where the comma is the decimal separator (Vietnamese settings), or a tab.
+    header = req.text.split("\n", 1)[0]
+    rows = list(csv.reader(io.StringIO(req.text), delimiter=max(",;\t", key=header.count)))
     head = [h.strip().lower() for h in rows[0]] if rows else []
     is_csv = bool(head) and head[0] in ("username", "user", "kênh", "kenh", "channel", "link", "url")
     if not is_csv:

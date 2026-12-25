@@ -7,6 +7,7 @@
 - A channel that changed its username on TikTok takes its videos and their view history along: add it under the new name and scan it, and every video the scan reads moves over. Before, the videos stayed with the old name, the new one showed none, and deleting the old name deleted them.
 - Overview charts and *posts per week* follow the days and weeks of your time zone. Before, the last point of the overview charts was dated the next morning in Vietnam, scans before 07:00 counted for the day before, and "this week" began on Thursday at 07:00.
 - Exports: one control character in a caption, name or bio no longer makes the Excel export fail, text that starts with `=` stays text instead of becoming a formula, and the history CSV of a channel holds every snapshot instead of at most 500.
+- Importing a CSV file whose columns are separated by `;` or tabs (what Excel saves with Vietnamese regional settings) reads the channels, groups and notes. Before, it added channels named `username`, `group`, `note` and one for every word in the group and note columns.
 
 ## 0.6.0 — 2026-10-26
 
