@@ -386,6 +386,12 @@ class SchemaVersionTest(unittest.TestCase):
         for _ in range(3):
             db.backup_if_due()
         self.assertEqual(len(db.list_backups()), 2)
+        # A whole set of them must not push the new copies out.
+        for i in range(db.BACKUP_KEEP):
+            shutil.copy(wrong, db.backup_dir() / f"data-29990102-00000{i}.db")
+        new = [db.backup_now(f"t{i}") for i in range(3)]
+        self.assertEqual(len(db.list_backups()), db.BACKUP_KEEP)
+        self.assertLessEqual(set(new), set(db.list_backups()))
 
     def test_backup_failure_does_not_block_startup(self):
         db = _fresh_db("backup-fail")
@@ -543,9 +549,18 @@ class DatabaseErrorTest(unittest.TestCase):
 
         self.db.set_settings({"auto_refresh_minutes": "10"})
         clock = [time.time()]
-        with mock.patch.object(self.scraper, "enqueue", side_effect=sqlite3.OperationalError("locked")) as enqueue:
-            self.tick(39, clock)
-        self.assertEqual(enqueue.call_count, 1)
+
+        def refuse(names, job):
+            tries.append(names)
+            self.scraper.pending.update(queued)
+            raise sqlite3.OperationalError("locked")
+
+        for queued, expected in (({"a": {"mode": "quick"}}, 1), ({}, 21)):   # 20 minutes: checks 20 to 40
+            with self.subTest(queued=len(queued)):
+                tries, self.scraper.pending = [], {}
+                with mock.patch.object(self.scraper, "enqueue", refuse):
+                    self.tick(39 if queued else 40, clock)
+                self.assertEqual(len(tries), expected)
 
     def test_old_error_does_not_replace_the_result_of_a_newer_job(self):
         self.scraper._unsaved = {"a": "old", "b": "old"}

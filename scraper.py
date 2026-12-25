@@ -437,8 +437,13 @@ class Scraper:
                     if insights.in_quiet_hours(time.localtime().tm_hour, cfg.get("quiet_start"), cfg.get("quiet_end")):
                         continue  # keep the timestamp: once quiet hours end it runs on the next check
                     names = db.all_usernames()
-                    last = time.time()   # from here on some channels may be queued: do not scan those again in 30 seconds
-                    self.enqueue(names, insights.auto_job(cfg.get("auto_refresh_mode")))
+                    before, last = last, time.time()
+                    try:
+                        self.enqueue(names, insights.auto_job(cfg.get("auto_refresh_mode")))
+                    except DB_ERRORS:
+                        if not self.pending:
+                            last = before   # nothing queued: try again in 30 seconds, otherwise at the next interval
+                        raise
             except Exception:
                 traceback.print_exc()  # e.g. a full disk: try again at the next check
 

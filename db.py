@@ -404,7 +404,9 @@ def backup_now(tag=""):
             finally:
                 src.close()
             os.replace(partial, dest)
-        for old in list_backups()[BACKUP_KEEP:]:
+        # Copies from the future (the clock was wrong for a while) go first, or they would push out every new one.
+        others = sorted((p for p in list_backups() if p != dest), key=lambda p: p.name > dest.name)
+        for old in others[BACKUP_KEEP - 1:]:
             try:
                 old.unlink()
             except OSError:
