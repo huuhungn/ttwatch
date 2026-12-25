@@ -2,9 +2,11 @@ import csv
 import io
 import os
 import sqlite3
+import subprocess
+import sys
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from test_core import _fresh_db, _make_scraper, _video
 
@@ -195,7 +197,9 @@ class ChannelInsightsTest(unittest.TestCase):
         db.add_channels(["demo"])
         base = int(datetime(2026, 10, 12, 20, 0).timestamp())  # Monday 20:00 machine local time
         plays = [500, 800, 900, 1000, 1200, 50_000]
-        videos = [_video(f"v{i}", create_time=base + i * 7 * DAY, play=p) for i, p in enumerate(plays)]
+        # Same local time every week: seven times 24 hours would be 19:00 after the clocks change.
+        weeks = [int((datetime(2026, 10, 12, 20, 0) + timedelta(weeks=i)).timestamp()) for i in range(6)]
+        videos = [_video(f"v{i}", create_time=t, play=p) for i, (t, p) in enumerate(zip(weeks, plays))]
         db.finish_scan("demo", videos, full=False)
         out = insights.channel_insights("demo", now=base + 6 * 7 * DAY)
         self.assertEqual(out["videos"], 6)
@@ -531,6 +535,18 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(videos["E2"].data_type, "n")
         channels = load_workbook(io.BytesIO(client.get("/api/export/channels.xlsx").content)).active
         self.assertEqual([(channels[c].value, channels[c].data_type) for c in ("B2", "W2")], [("ab", "s"), ("=SUM(1)", "s")])
+
+
+class TimeZoneTest(unittest.TestCase):
+    def test_days_weeks_and_hours_hold_in_other_time_zones(self):
+        # A new process, because the C library reads TZ only once. One zone changes its clocks, one is far from UTC.
+        for zone in ("EST5EDT", "NZS-13"):
+            with self.subTest(zone):
+                run = subprocess.run(
+                    [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__,
+                     "-k", "OverviewTest or ChannelInsightsTest"],
+                    env={**os.environ, "TZ": zone}, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                self.assertEqual(run.returncode, 0, run.stdout[-3000:])
 
 
 if __name__ == "__main__":

@@ -483,7 +483,8 @@ def export_videos(username: str):
 
 def _csv_cell(value):
     # Spreadsheets treat text cells starting with = + - @ as formulas; numbers are left as is.
-    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+    # Leading spaces do not stop them from doing so.
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
         return "'" + value
     return value
 

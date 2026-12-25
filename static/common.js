@@ -70,6 +70,10 @@ async function copyText(text, label = "Đã sao chép") {
   toast(label);
 }
 
+// One line of cells to paste into Excel: a tab or line break would move the cells, and text that starts with
+// = + - @ would become a formula (same rule as _csv_cell in app.py). Numbers stay numbers.
+const excelRow = (cells) => cells.map((c) => (typeof c === "string" ? c.trim().replace(/\s+/g, " ").replace(/^(?=[=+\-@])/, "'") : c)).join("\t");
+
 /** opt: { ms, action: { label, fn } } – action is shown as a button in the toast (e.g. Undo). */
 function toast(msg, type = "", opt = {}) {
   let box = $("#toasts");

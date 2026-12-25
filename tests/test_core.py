@@ -1575,7 +1575,7 @@ class ExportTest(unittest.TestCase):
         videos = [
             _video("v1", 1_700_000_001, 100, description="=SUM(A1)", music="@mix"),
             _video("v2", 1_700_000_002, -7, description='Xin chào, "Việt"\nNam', music="-x"),
-            _video("v3", 1_700_000_003, 0, description="+1 ok", music=""),
+            _video("v3", 1_700_000_003, 0, description="+1 ok", music=" \t=1+1"),
         ]
         db.finish_scan("demo", videos, full=False)
 
@@ -1598,7 +1598,7 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(by_id["v2"][11], "'-x")
         self.assertEqual(by_id["v2"][4], "-7")
         self.assertEqual(by_id["v3"][1], "'+1 ok")
-        self.assertEqual(by_id["v3"][11], "")
+        self.assertEqual(by_id["v3"][11], "' \t=1+1")   # leading blanks do not stop a formula
 
     def test_unknown_channel_is_404(self):
         client, _ = self._client("export-404")

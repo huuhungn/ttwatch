@@ -11,6 +11,7 @@
 - The channel table and *Tổng quan* stay fast with a long history: the table no longer looks up the previous update once per stored snapshot. With 100 channels and 3,000 updates each it takes about 5 ms instead of 400 ms, and the overview about 0.5 s instead of 1.7 s.
 - The daily backup is also made while the tool stays open, not only when it starts. A backup that fails (full disk, tool closed) no longer leaves an empty file that counts as one of the 7 copies and pushes a good one out.
 - A database error, for example a full disk, no longer stops all scanning until the tool is restarted: the channel gets the error message and the queue and auto-update go on.
+- Statistics copied for Excel no longer turn a name or caption that starts with `=`, `+`, `-` or `@` into a formula, and a tab or line break in a name no longer moves the columns. The CSV export of videos also covers such text after leading blanks.
 
 ## 0.6.0 — 2026-10-26
 

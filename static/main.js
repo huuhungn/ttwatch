@@ -445,8 +445,8 @@ async function editNote(sel) {
 
 function copyStats(sel) {
   const head = ["Username", "Tên kênh", "Follow", "Lượt thích", "Tổng view", "Số video", "View TB/video", "Tương tác %"];
-  const lines = sel.map((c) => [c.unique_id || c.username, c.nickname || "", c.followers ?? "", c.likes ?? "", c.total_views ?? "", c.video_count ?? "", c.avg_views ?? "", c.er ?? ""].join("\t"));
-  copyText([head.join("\t"), ...lines].join("\n"), `Đã sao chép số liệu ${sel.length} kênh`);
+  const lines = sel.map((c) => excelRow([c.unique_id || c.username, c.nickname || "", c.followers ?? "", c.likes ?? "", c.total_views ?? "", c.video_count ?? "", c.avg_views ?? "", c.er ?? ""]));
+  copyText([excelRow(head), ...lines].join("\n"), `Đã sao chép số liệu ${sel.length} kênh`);
 }
 
 function exportExcel(sel) {
