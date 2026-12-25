@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Fixed
+- The channel table and *Tổng quan* stay fast with a long history: the table no longer looks up the previous update once per stored snapshot. With 100 channels and 3,000 updates each it takes about 5 ms instead of 400 ms, and the overview about a quarter of the time.
+
+## Unreleased
+
+### Fixed
 - A full scan no longer deletes stored videos when TikTok refuses a page of the list, sends one that cannot be read, or ends it with an empty page before the channel's video count is reached. The channel then shows that TikTok stopped returning videos, or how many videos the scan read, instead of looking complete.
 - A channel that changed its username on TikTok takes its videos and their view history along: add it under the new name and scan it, and every video the scan reads moves over. Before, the videos stayed with the old name, the new one showed none, and deleting the old name deleted them.
 - Overview charts and *posts per week* follow the days and weeks of your time zone. Before, the last point of the overview charts was dated the next morning in Vietnam, scans before 07:00 counted for the day before, and "this week" began on Thursday at 07:00.

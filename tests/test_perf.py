@@ -1,6 +1,7 @@
 """Time the aggregate queries on large synthetic data (no network)."""
 import time
 import unittest
+from unittest import mock
 
 from test_core import _fresh_db
 
@@ -53,6 +54,45 @@ class LargeDataTest(unittest.TestCase):
         # Generous threshold (slow machine, slow disk); measured at roughly 30-70 ms.
         for name, t in (("list_channels", t_list), ("overview", t_over), ("sparklines", t_spark), ("insights", t_ins)):
             self.assertLess(t, 1.0, name)
+
+
+class LongHistoryTest(unittest.TestCase):
+    def work(self, db, fn):
+        """Result of fn and how much SQLite had to do for it (in units of 100 VM steps, so no clock is involved)."""
+        ticks = []
+        real = db._conn
+
+        def counting():
+            c = real()
+            c.set_progress_handler(lambda: ticks.append(1) and None, 100)
+            return c
+
+        with mock.patch.object(db, "_conn", counting):
+            return fn(), len(ticks)
+
+    def test_old_snapshots_do_not_slow_down_the_table_and_the_overview(self):
+        import insights
+
+        db = _fresh_db("long-history")
+        names = [f"ch{i}" for i in range(20)]
+        db.add_channels(names)
+
+        def add(first, last):   # one snapshot per hour, all older than the 31 days the overview reads in full
+            with db._conn() as c:
+                c.executemany("INSERT INTO snapshots(username, ts, followers, likes, total_views) VALUES(?,?,?,1,1)",
+                              [(u, NOW - 40 * 86400 - k * 3600, 10_000 - k) for k in range(first, last) for u in names])
+
+        add(0, 50)
+        _, table_short = self.work(db, db.list_channels)
+        _, overview_short = self.work(db, insights.overview)
+        add(50, 1000)
+        rows, table_long = self.work(db, db.list_channels)
+        over, overview_long = self.work(db, insights.overview)
+        self.assertLess(table_long, table_short * 2 + 10)
+        self.assertLess(overview_long, overview_short * 2 + 10)
+        # Still the two latest snapshots, and the latest one before the window.
+        self.assertEqual({r["d_followers"] for r in rows}, {1})
+        self.assertEqual(over["series"][-1]["followers"], 20 * 10_000)
 
 
 if __name__ == "__main__":

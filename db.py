@@ -254,10 +254,12 @@ def list_channels():
                    SUM(CASE WHEN create_time >= {d30} THEN play ELSE 0 END) views_30d
             FROM videos GROUP BY username""")}
         snaps = {}
-        for r in c.execute("""SELECT username, ts, followers, likes, total_views FROM snapshots s
-                              WHERE id IN (SELECT id FROM snapshots s2 WHERE s2.username = s.username
-                                           ORDER BY ts DESC, id DESC LIMIT 2)
-                              ORDER BY username, ts DESC, id DESC"""):
+        # From the channels, not from the snapshots: the inner query then runs once per channel, not once per snapshot.
+        for r in c.execute("""SELECT s.username, s.ts, s.followers, s.likes, s.total_views
+                              FROM channels ch CROSS JOIN snapshots s
+                              WHERE s.id IN (SELECT id FROM snapshots s2 WHERE s2.username = ch.username
+                                             ORDER BY ts DESC, id DESC LIMIT 2)
+                              ORDER BY s.username, s.ts DESC, s.id DESC"""):
             snaps.setdefault(r["username"], []).append(dict(r))
     for ch in rows:
         a = agg.get(ch["username"], {})

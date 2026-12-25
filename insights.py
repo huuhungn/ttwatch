@@ -103,16 +103,20 @@ def overview(now=None, stale_days=3, top=10):
     with db._lock, db._conn() as c:
         snaps = {}
         for r in c.execute(
-            "SELECT username, ts, followers, likes, total_views FROM snapshots WHERE ts >= ? ORDER BY username, ts, id",
+            # Per channel, because only (username, ts) is indexed: older history is then never read.
+            """SELECT s.username, s.ts, s.followers, s.likes, s.total_views
+               FROM channels ch CROSS JOIN snapshots s ON s.username = ch.username AND s.ts >= ?
+               ORDER BY s.username, s.ts, s.id""",
             (now - 31 * DAY,),
         ):
             snaps.setdefault(r["username"], []).append(dict(r))
         # Baseline just before the 30-day window, so channels with a long history still get a 30-day delta.
         for r in c.execute(
-            """SELECT s.username, s.ts, s.followers, s.likes, s.total_views FROM snapshots s
-               WHERE s.ts < ? AND s.id = (SELECT id FROM snapshots x WHERE x.username = s.username AND x.ts < ?
-                                          ORDER BY ts DESC, id DESC LIMIT 1)""",
-            (now - 31 * DAY, now - 31 * DAY),
+            """SELECT s.username, s.ts, s.followers, s.likes, s.total_views
+               FROM channels ch CROSS JOIN snapshots s
+               WHERE s.id = (SELECT id FROM snapshots x WHERE x.username = ch.username AND x.ts < ?
+                             ORDER BY ts DESC, id DESC LIMIT 1)""",
+            (now - 31 * DAY,),
         ):
             snaps.setdefault(r["username"], []).insert(0, dict(r))
         top_videos = [dict(r) for r in c.execute(
