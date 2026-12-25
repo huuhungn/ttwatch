@@ -563,6 +563,28 @@ def _tray_check_update():
         _tray_notice(f"Bạn đang dùng bản mới nhất ({snap['current']}).")
 
 
+class _Log:
+    """log.txt of the exe. A log line that cannot be written (full disk) must not end the thread that prints it."""
+
+    def __init__(self, file):
+        self._file = file
+
+    def write(self, text):
+        try:
+            return self._file.write(text)
+        except OSError:
+            return len(text)
+
+    def flush(self):
+        try:
+            self._file.flush()
+        except OSError:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+
 def main():
     global PORT, scraper, server, _instance, updates
     open_browser = autostart.should_open_browser()
@@ -620,7 +642,7 @@ if __name__ == "__main__":
         # Running as an exe without a console: write all printed output to log.txt next to the data.
         log_path = DATA_DIR / "log.txt"
         too_big = log_path.exists() and log_path.stat().st_size > 2000000
-        log = open(log_path, "w" if too_big else "a", encoding="utf-8", buffering=1)
+        log = _Log(open(log_path, "w" if too_big else "a", encoding="utf-8", buffering=1))
         sys.stdout = sys.stderr = log
         print(f"\n===== {datetime.now():%d/%m/%Y %H:%M:%S} =====")
     else:

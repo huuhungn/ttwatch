@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import threading
 import time
@@ -365,11 +366,23 @@ def backup_dir():
 
 def list_backups():
     d = backup_dir()
-    return sorted(d.glob("data-*.db"), reverse=True) if d.is_dir() else []
+    # Empty files are failed copies left by versions up to 0.6.0.
+    return sorted((p for p in d.glob("data-*.db") if p.stat().st_size), reverse=True) if d.is_dir() else []
+
+
+def _give_up_when_busy(seconds=30):
+    """Progress callback for Connection.backup, which otherwise retries forever while another program locks the file."""
+    deadline = time.monotonic() + seconds
+
+    def progress(status, remaining, total):
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("database is locked")
+    return progress
 
 
 def backup_now(tag=""):
     """Consistent copy (SQLite backup API, safe while writing). Returns the path or None."""
+    partial = backup_dir() / "partial.tmp"   # becomes a backup only when it is complete
     try:
         d = backup_dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -380,16 +393,20 @@ def backup_now(tag=""):
             n += 1
             dest = d / f"{base}-{n}.db"
         with _lock:
+            partial.unlink(missing_ok=True)   # the tool was closed in the middle of a backup
             src = sqlite3.connect(DB_PATH, timeout=30)
             try:
-                out = sqlite3.connect(dest)
+                out = sqlite3.connect(partial)
                 try:
-                    src.backup(out)
+                    src.backup(out, progress=_give_up_when_busy())
                 finally:
                     out.close()
             finally:
                 src.close()
-        for old in list_backups()[BACKUP_KEEP:]:
+            os.replace(partial, dest)
+        # Copies from the future (the clock was wrong for a while) go first, or they would push out every new one.
+        others = sorted((p for p in list_backups() if p != dest), key=lambda p: p.name > dest.name)
+        for old in others[BACKUP_KEEP - 1:]:
             try:
                 old.unlink()
             except OSError:
@@ -397,6 +414,10 @@ def backup_now(tag=""):
         return dest
     except (OSError, sqlite3.Error):
         # A failed backup (full disk, read-only folder) must not block app startup.
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
         return None
 
 
@@ -412,8 +433,13 @@ def _backup_before_start():
     if version < SCHEMA_VERSION:
         backup_now(f"v{version}")
         return
-    last = list_backups()
-    if not last or time.time() - last[0].stat().st_mtime > BACKUP_EVERY:
+    backup_if_due()
+
+
+def backup_if_due():
+    """The daily backup; called at start-up and every hour while the tool stays open."""
+    # Any recent copy will do, and one from the future (the clock was wrong for a while) does not count.
+    if not any(abs(time.time() - p.stat().st_mtime) <= BACKUP_EVERY for p in list_backups()):
         backup_now()
 
 

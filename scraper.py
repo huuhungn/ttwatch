@@ -6,6 +6,7 @@ the "hidden" mode just moves the window off screen.
 import json
 import queue
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -57,6 +58,9 @@ def duration_text(seconds):
         return f"{seconds} giây"
     minutes, rest = divmod(seconds, 60)
     return f"{minutes} phút {rest} giây" if minutes < 10 and rest else f"{minutes} phút"
+
+
+DB_ERRORS = (sqlite3.Error, OSError)   # OSError: the data folder is gone, e.g. an unplugged drive
 
 
 class CaptchaSolved(Exception):
@@ -176,11 +180,18 @@ class Scraper:
         self._ctx = None
         self._ctx_visible = None
         self._captcha_gave_up = 0.0
-        self.pacer = pacing.Pacer(pace=lambda: db.get_setting("scan_pace", "normal"))
+        self.pacer = pacing.Pacer(pace=self._pace)
+        self._unsaved = {}   # channel -> error message the database refused; written later by _save_errors
         self._flags = set()   # what TikTok did during the current job: pacing.CAPTCHA / pacing.BLOCKED
         threading.Thread(target=self._run, daemon=True).start()
         threading.Thread(target=self._auto_refresh_loop, daemon=True).start()
 
+    @staticmethod
+    def _pace():
+        try:
+            return db.get_setting("scan_pace", "normal")
+        except DB_ERRORS:
+            return "normal"   # the worker still has to pause between jobs
 
     def enqueue(self, usernames, job=None):
         """job: {"mode": "quick"} = channel info + latest videos,
@@ -203,13 +214,13 @@ class Scraper:
                 elif prev == job or (prev is not None and job["mode"] == "quick"):
                     continue
                 if prev is None:
+                    if key != running:
+                        db.set_status(key, "queued")   # first: when the database refuses, nothing is queued
                     self.jobs.put(qkey)
                     if self.batch is None:
                         self.batch = {"total": 0, "done": 0, "errors": 0, "started": time.time()}
                         self.last_batch = None
                     self.batch["total"] += 1
-                    if key != running:
-                        db.set_status(key, "queued")
                 self.pending[qkey] = new
                 added += 1
         return added
@@ -301,28 +312,61 @@ class Scraper:
             key = qkey.split("#")[0]
             with self.lock:
                 job = self.pending.pop(qkey, None)
-            if job is None or not db.channel_exists(key):
-                self._batch_job_done(None)
-                continue
-            with self.lock:
-                now = time.time()
-                self.current = {"username": key, "label": describe_job(job), "videos": 0,
-                                "total": len(job.get("ids", [])), "started": now, "beat": now,
-                                "step": "Đang mở trình duyệt"}
-            db.set_status(key, "running")
+                self._unsaved.pop(key, None)   # this job writes the status anew
             outcome = pacing.NEUTRAL
+            failed = None   # skipped, e.g. the channel was deleted
             try:
-                outcome = self._execute(key, job)
-            finally:
-                # Read how it ended before the re-queue below overwrites the status.
-                failed = (db.get_channel(key) or {}).get("status") == "error"
+                if job is not None and db.channel_exists(key):
+                    with self.lock:
+                        now = time.time()
+                        self.current = {"username": key, "label": describe_job(job), "videos": 0,
+                                        "total": len(job.get("ids", [])), "started": now, "beat": now,
+                                        "step": "Đang mở trình duyệt"}
+                    db.set_status(key, "running")
+                    outcome = self._execute(key, job)
+                    failed = outcome != pacing.OK
+                    try:
+                        # Read how it ended before the re-queue below overwrites the status.
+                        failed = (db.get_channel(key) or {}).get("status") == "error"
+                    except DB_ERRORS:
+                        traceback.print_exc()   # the status itself is saved: only the count of the run is a guess
+            except Exception as exc:
+                # _execute reports scan errors itself; this is the database (disk full, locked). The queue must go on.
+                failed = True
                 with self.lock:
-                    self.current = None
-                    # A new job was queued for this channel while it was running: put it back in the queued state.
-                    if key in self.pending or f"{key}#videos" in self.pending:
-                        db.set_status(key, "queued")
+                    self._unsaved[key] = f"Lỗi: {exc}"
+                traceback.print_exc()
+            with self.lock:
+                self.current = None
+            self._save_errors()
+            if failed is not None:
+                self._requeued(key)
                 self.pacer.after_job(job["mode"], outcome)
-                self._batch_job_done(failed)
+            self._batch_job_done(failed)
+
+    def _waiting(self, key):
+        return key in self.pending or f"{key}#videos" in self.pending
+
+    def _requeued(self, key):
+        """A new job was queued for this channel while it was running: put it back in the queued state."""
+        with self.lock:
+            if self._waiting(key):
+                try:
+                    db.set_status(key, "queued")
+                except DB_ERRORS:
+                    traceback.print_exc()   # only the label is stale; the job still runs
+
+    def _save_errors(self):
+        """Write the error messages the database refused; those it refuses again wait for the auto-refresh loop."""
+        with self.lock:
+            for key, message in list(self._unsaved.items()):
+                if self._waiting(key):
+                    continue   # shown as queued; that job drops the message
+                try:
+                    db.set_status(key, "error", message)
+                except DB_ERRORS:
+                    return
+                del self._unsaved[key]
 
     def _execute(self, key, job):
         """Run one job; transient errors are retried, other errors are reported immediately.
@@ -376,18 +420,32 @@ class Scraper:
 
     def _auto_refresh_loop(self):
         last = time.time()
+        backup_check = time.monotonic() + 3600   # start-up has just checked; hourly, so a full disk is not hammered
         while True:
             time.sleep(30)
-            minutes = int(db.get_setting("auto_refresh_minutes", "0") or 0)
-            if minutes <= 0:
-                last = time.time()
-                continue
-            if time.time() - last >= minutes * 60:
-                cfg = db.get_settings()
-                if insights.in_quiet_hours(time.localtime().tm_hour, cfg.get("quiet_start"), cfg.get("quiet_end")):
-                    continue  # keep the timestamp: once quiet hours end it runs on the next check
-                last = time.time()
-                self.enqueue(db.all_usernames(), insights.auto_job(cfg.get("auto_refresh_mode")))
+            try:
+                self._save_errors()
+                if time.monotonic() >= backup_check:
+                    backup_check = time.monotonic() + 3600
+                    db.backup_if_due()
+                minutes = int(db.get_setting("auto_refresh_minutes", "0") or 0)
+                if minutes <= 0:
+                    last = time.time()
+                    continue
+                if time.time() - last >= minutes * 60:
+                    cfg = db.get_settings()
+                    if insights.in_quiet_hours(time.localtime().tm_hour, cfg.get("quiet_start"), cfg.get("quiet_end")):
+                        continue  # keep the timestamp: once quiet hours end it runs on the next check
+                    names = db.all_usernames()
+                    before, last = last, time.time()
+                    try:
+                        self.enqueue(names, insights.auto_job(cfg.get("auto_refresh_mode")))
+                    except DB_ERRORS:
+                        if not self.pending:
+                            last = before   # nothing queued: try again in 30 seconds, otherwise at the next interval
+                        raise
+            except Exception:
+                traceback.print_exc()  # e.g. a full disk: try again at the next check
 
 
     def _browser(self):
