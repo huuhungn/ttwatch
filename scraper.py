@@ -585,18 +585,18 @@ class Scraper:
                 if limit:
                     videos = videos[:limit]
             is_full = job["mode"] == "scan" and not (limit or since or until)
-            # Deleting vanished videos needs the whole list. An empty last page is how TikTok cuts a list short; the video
-            # count also includes hidden videos, so only a gap of more than a tenth counts as cut short.
-            cut_short = last_empty and len(items) < video_count * 0.9
-            complete = not has_more and not unread - read and not cut_short
-            db.finish_scan(key, videos, full=is_full and complete)
+            complete = not has_more and not unread - read and bool(items or not video_count)
+            # An empty last page with videos still missing is a list cut short or a channel with hidden videos. Nothing tells
+            # them apart, so vanished videos are only deleted when neither is possible.
+            full = is_full and complete and not (last_empty and len(items) < video_count)
+            db.finish_scan(key, videos, full=full)
 
             if job["mode"] == "quick":
                 note = ""
             elif not complete and not enough():
                 self._flags.add(pacing.BLOCKED)
                 note = f"{describe_job(job)}: mới lấy được {len(videos)} video – TikTok ngừng trả thêm, thử quét lại sau"
-            elif is_full:
+            elif full:
                 note = ""
             else:
                 note = f"{describe_job(job)}: {len(videos)} video"

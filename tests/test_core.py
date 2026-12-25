@@ -746,7 +746,6 @@ class ScrapeTest(unittest.TestCase):
         cases = {
             "refused": [first, reply(5, {"statusCode": 10101})],
             "refused-with-an-empty-list": [first, reply(5, {"statusCode": 10101, **items(has_more=False)})],
-            "cut-short": [first, reply(5, items(has_more=False))],
             "unreadable": [first, reply(5, ValueError("empty body")), reply(9, items("2", has_more=False))],
             "not-an-object": [first, reply(5, None)],
             "empty-list": [reply(0, items(has_more=False))],
@@ -758,6 +757,13 @@ class ScrapeTest(unittest.TestCase):
                 channel = db.get_channel("demo")
                 self.assertIsNone(channel["full_scan_at"])
                 self.assertIn("TikTok ngừng trả thêm", channel["message"])
+
+        # An empty last page before the video count is reached: a cut list or hidden videos, so nothing is deleted.
+        db, _ = _scrape("missing-cut-short", _Page([first, reply(5, items(has_more=False))]), {"mode": "scan"}, seed)
+        self.assertIn("old", [v["id"] for v in db.list_videos("demo")])
+        channel = db.get_channel("demo")
+        self.assertIsNone(channel["full_scan_at"])
+        self.assertTrue(channel["message"].endswith(": 1 video"), channel["message"])
 
         # Every page arrived in the end (asked for twice, or closed by an empty page): the scan is complete.
         cases = {
