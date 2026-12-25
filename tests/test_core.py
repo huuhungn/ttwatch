@@ -1604,6 +1604,7 @@ class ExportTest(unittest.TestCase):
         # Excel may split at `;` and at line breaks inside the text.
         self.assertEqual(by_id["v4"][1], "a;' =1+1;b=2; c-d")
         self.assertEqual(by_id["v4"][11], "a\n'=1+1\r\n'@b")
+        self.assertEqual((by_id["v5"][1], by_id["v5"][11]), ('a;\'"=1+1;b', 'a\n\' "=1+1;'))
         split = csv.reader(io.StringIO(res.content.decode("utf-8-sig"), newline=""), delimiter=";")
         self.assertEqual([c for row in split for c in row if c.strip().startswith(("=", "+", "-", "@"))], [])
 

@@ -545,7 +545,7 @@ class TimeZoneTest(unittest.TestCase):
                 run = subprocess.run(
                     [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__,
                      "-k", "OverviewTest or ChannelInsightsTest"],
-                    env={**os.environ, "TZ": zone}, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                    env={**os.environ, "TZ": zone}, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
                 self.assertEqual(run.returncode, 0, run.stdout[-3000:])
 
 
