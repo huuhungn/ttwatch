@@ -1182,6 +1182,60 @@ class ScrapeTest(unittest.TestCase):
                 db, _ = _scrape(f"zero-job-{len(job)}", page, job, seed)
                 self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
 
+    def test_username_taken_over_by_another_account_changes_nothing(self):
+        def seed(db):
+            db.save_channel_info("demo", {"sec_uid": "first-owner", "followers": 9})
+            db.finish_scan("demo", [_video("old")], full=True)
+
+        class Owner(_Page):
+            swap = ("", "")
+
+            def evaluate(self, script):
+                value = super().evaluate(script)
+                return value.replace(*self.swap) if value else value
+
+        none, private = ('"videoCount":2', '"videoCount":0'), ('"privateAccount":false', '"privateAccount":true')
+        cases = {   # name: (list page, what differs in the channel page, job)
+            "no-videos": (_item_list(), none, {"mode": "scan"}),
+            "with-videos": (_item_list(("new", 100, 1), ("new2", 100, 1)), ("", ""), {"mode": "scan"}),
+            "private": (_item_list(), private, {"mode": "scan"}),
+            "quick": (_item_list(("new", 100, 1)), ("", ""), {"mode": "quick"}),
+        }
+        for name, (reply, swap, job) in cases.items():
+            with self.subTest(name):
+                page = Owner([reply])
+                page.swap = swap
+                db, scraper = _scrape(f"owner-{name}", page, job, seed)
+                self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
+                channel = db.get_channel("demo")
+                self.assertEqual(channel["status"], "error")
+                self.assertIn("tài khoản TikTok khác", channel["message"])
+                # The first owner is remembered, or the next scan would take the new one for the same account and delete.
+                self.assertEqual((channel["sec_uid"], channel["followers"]), ("first-owner", 9))
+                with db._conn() as c:
+                    self.assertEqual(c.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 1)
+                self.assertEqual(scraper._flags, set())   # TikTok did not push back: no pause for the queue
+                self.assertTrue(page.closed)
+
+        # Deleting the name and adding it again starts over with the new owner.
+        db.delete_channels(["demo"])
+        db.add_channels(["demo"])
+        scraper._browser = lambda: _Context(_Page([_item_list(("new", 100, 1))]))
+        scraper._scrape("demo", {"mode": "scan"})
+        self.assertEqual([v["id"] for v in db.list_videos("demo")], ["new"])
+        self.assertEqual(db.get_channel("demo")["sec_uid"], "s")
+
+    def test_account_id_missing_from_the_page_keeps_the_known_one(self):
+        class NoId(_Page):
+            def evaluate(self, script):
+                value = super().evaluate(script)
+                return value.replace('"secUid":"s",', "") if value else value
+
+        db, _ = _scrape("owner-unknown", NoId([_item_list(("1", 100, 1))]), {"mode": "scan"},
+                        lambda db: db.save_channel_info("demo", {"sec_uid": "first-owner"}))
+        channel = db.get_channel("demo")
+        self.assertEqual((channel["status"], channel["sec_uid"]), ("done", "first-owner"))
+
     def test_private_channel_has_no_videos(self):
         class Private(_Page):
             def evaluate(self, script):

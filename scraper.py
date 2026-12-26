@@ -539,6 +539,13 @@ class Scraper:
                 db.set_status(key, "error", msg)
                 return
 
+            # The username now belongs to another account: its videos and numbers must not replace those of the first one.
+            known = (db.get_channel(key) or {}).get("sec_uid")
+            if known and user.get("secUid") and user["secUid"] != known:
+                db.set_status(key, "error", "Tên này nay thuộc tài khoản TikTok khác – dữ liệu cũ được giữ nguyên. Nếu kênh cũ "
+                                            "đã đổi tên, hãy thêm và quét tên mới trước; muốn theo dõi chủ mới thì xóa kênh này rồi thêm lại")
+                return
+
             stats = {**(info.get("stats") or {}), **{k: v for k, v in (info.get("statsV2") or {}).items() if v not in (None, "")}}
             bio_link = (user.get("bioLink") or {}).get("link") or ""
             db.save_channel_info(key, {
@@ -547,7 +554,7 @@ class Scraper:
                 "avatar": user.get("avatarMedium") or user.get("avatarThumb"),
                 "verified": 1 if user.get("verified") else 0,
                 "private": 1 if user.get("privateAccount") else 0,
-                "sec_uid": user.get("secUid"),
+                "sec_uid": user.get("secUid") or known,
                 "followers": _int(stats.get("followerCount")),
                 "following": _int(stats.get("followingCount")),
                 "likes": _int(stats.get("heartCount") or stats.get("heart")),
