@@ -1541,19 +1541,44 @@ class StuckScanTest(unittest.TestCase):
         import scraper as mod
 
         scraper = _make_scraper()
-        with mock.patch.object(mod, "_kill_browser", return_value=False) as kill:
+        with mock.patch.object(mod, "_own_browsers", return_value=[]) as find, mock.patch("os.kill") as kill:
             scraper._free_stuck_scan()   # nothing is running
             scraper.current = {"username": "demo", "started": time.time(), "beat": time.monotonic() - mod.STALL_AFTER + 5}
             scraper._free_stuck_scan()
-            kill.assert_not_called()
-            scraper.current["beat"] = time.monotonic() - mod.STALL_AFTER - 1
+            find.assert_not_called()
+            stale = scraper.current["beat"] = time.monotonic() - mod.STALL_AFTER - 1
             scraper._free_stuck_scan()
-            self.assertTrue(scraper.status()["current"]["stalled"])   # nothing was ended: keep warning, try again
-            kill.return_value = True
+            self.assertTrue(scraper.status()["current"]["stalled"])   # no browser found: keep warning, try again
+            find.return_value = [11, 12]
+            kill.side_effect = OSError
             scraper._free_stuck_scan()
-            scraper._free_stuck_scan()   # the retry gets its own full wait
-            self.assertEqual(kill.call_count, 2)
+            self.assertTrue(scraper.status()["current"]["stalled"])   # none could be ended
+            kill.side_effect = [None, OSError]
+            scraper._free_stuck_scan()
             self.assertFalse(scraper.status()["current"]["stalled"])
+            scraper._free_stuck_scan()   # the retry gets its own full wait
+            self.assertEqual((find.call_count, kill.call_count), (3, 4))
+
+            # While the processes are listed the scan goes on by itself, or the next one starts.
+            other = {"username": "other", "started": time.time(), "beat": stale}
+            for name, change in (("went on", scraper._beat), ("next job", lambda: setattr(scraper, "current", other)),
+                                 ("finished", lambda: setattr(scraper, "current", None))):
+                with self.subTest(name):
+                    scraper.current = {"username": "demo", "started": time.time(), "beat": stale}
+                    kill.reset_mock(side_effect=True)
+                    find.side_effect = lambda: change() or [11]
+                    scraper._free_stuck_scan()
+                    kill.assert_not_called()
+
+    def test_slow_browser_start_is_tried_again(self):
+        import scraper as mod
+
+        for error, transient in (("Timeout 90000ms exceeded.", True), ("Chromium distribution 'msedge' is not found", False)):
+            with self.subTest(error), mock.patch.object(mod, "sync_playwright") as play, mock.patch("builtins.print"):
+                play.return_value.start.return_value.chromium.launch_persistent_context.side_effect = RuntimeError(error)
+                with self.assertRaises(RuntimeError) as raised:
+                    _make_scraper()._browser()
+                self.assertEqual(mod._is_transient(raised.exception), transient)
 
     def test_waking_from_sleep_does_not_count_as_stuck(self):
         class Stop(Exception):
@@ -1576,7 +1601,7 @@ class StuckScanTest(unittest.TestCase):
                 self.assertEqual(free.call_count, checks)
 
     @unittest.skipUnless(sys.platform == "win32", "the tool ends its browser through PowerShell")
-    def test_only_a_browser_with_the_tool_profile_is_ended(self):
+    def test_only_a_browser_with_the_tool_profile_is_found(self):
         import subprocess
 
         import scraper as mod
@@ -1588,19 +1613,19 @@ class StuckScanTest(unittest.TestCase):
         ping = Path(os.environ["SystemRoot"]) / "System32" / "ping.exe"
 
         def start(program, path):
-            # ping -n 100 127.0.0.1 <path> is refused, so the path goes in as the (ignored) program name.
-            return subprocess.Popen(f'"{program}" -n 100 127.0.0.1', executable=str(program)) if path is None else \
-                subprocess.Popen(f'"--user-data-dir={path}" -n 100 127.0.0.1', executable=str(program))
+            # ping refuses a path after the address, so the path goes in as the (ignored) program name.
+            return subprocess.Popen(f'"{program}" -n 1000 127.0.0.1', executable=str(program)) if path is None else \
+                subprocess.Popen(f'"--user-data-dir={path}" -n 1000 127.0.0.1', executable=str(program))
 
         runs = {"own": start(chrome, profile), "sibling": start(chrome, f"{profile}2"),
+                "copy": start(chrome, f"{profile} - Copy"), "more switches": start(chrome, f"{profile} --no-first-run"),
                 "inside": start(chrome, profile / "x"), "none": start(chrome, None), "other program": start(ping, profile)}
         try:
             with mock.patch.object(mod, "PROFILE_DIR", profile):
-                self.assertTrue(mod._kill_browser())
-                runs["own"].wait(10)
-                self.assertEqual([n for n, p in runs.items() if p.poll() is not None], ["own"])
-                with mock.patch("builtins.print"):
-                    self.assertFalse(mod._kill_browser())   # nothing left to end
+                found = mod._own_browsers()
+            self.assertTrue(all(p.poll() is None for p in runs.values()))
+            self.assertEqual({n for n, p in runs.items() if p.pid in found}, {"own", "more switches"})
+            self.assertEqual(len(found), 2)
         finally:
             for p in runs.values():
                 p.kill()

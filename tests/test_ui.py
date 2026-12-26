@@ -5,6 +5,8 @@ threads, no browser). Skipped if the machine has no Chrome/Edge/Playwright Chrom
 Screenshots are saved to docs/screens/ for a quick look after each run.
 """
 import json
+import os
+import signal
 import socket
 import sys
 import tempfile
@@ -755,7 +757,7 @@ class StuckPageTest(unittest.TestCase):
             return scraper._ctx
 
         def watch():
-            while not over.wait(0.5):
+            while not over.wait(0.5) and len(opened) == 1:   # a slow start of the second browser is not what is tested
                 scraper._free_stuck_scan()
 
         def scan():
@@ -779,6 +781,9 @@ class StuckPageTest(unittest.TestCase):
             worker.join(240)   # generous: an overloaded PC needs a minute to list its processes
             over.set()
         if worker.is_alive():
+            with mock.patch.object(mod, "PROFILE_DIR", profile):
+                for pid in mod._own_browsers():
+                    os.kill(pid, signal.SIGTERM)
             self.fail("the scan is still stuck")
         if isinstance(ended[0], BaseException):
             raise ended[0]
