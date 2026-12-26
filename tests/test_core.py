@@ -1146,6 +1146,8 @@ class ScrapeTest(unittest.TestCase):
                 return value.replace(',"videoCount":2', self.stats) if value else value
 
         no_id = _Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": False, "itemList": [{"desc": ""}]})
+        no_id_first = _Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": True, "itemList": [{"desc": ""}]})
+        refused = _Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": False, "status_code": 10101, "itemList": []})
         cases = {   # name: (videoCount as sent, list pages, are the stored videos deleted)
             "zero": (',"videoCount":0', [_item_list()], True),
             "zero-without-item-list": (   # what TikTok really sends for a channel with no videos
@@ -1156,6 +1158,8 @@ class ScrapeTest(unittest.TestCase):
             "unreadable": (',"videoCount":"n/a"', [_item_list()], False),
             "zero-without-a-list": (',"videoCount":0', [], False),
             "zero-but-videos-without-id": (',"videoCount":0', [no_id], False),
+            "zero-but-videos-without-id-then-an-empty-page": (',"videoCount":0', [no_id_first, _item_list()], False),
+            "zero-but-the-list-is-refused": (',"videoCount":0', [refused], False),
             "missing-with-an-empty-last-page": ("", [_item_list(("1", 100, 1), has_more=True), _item_list()], False),
             "zero-but-a-video-is-listed": (',"videoCount":0', [_item_list(("1", 100, 1), has_more=True), _item_list()], False),
             "zero-in-one-of-two-counts": (',"videoCount":12},"statsV2":{"videoCount":"0"', [_item_list()], False),
@@ -1176,6 +1180,28 @@ class ScrapeTest(unittest.TestCase):
         db, _ = _scrape("zero-captcha", page, {"mode": "scan"}, seed)
         self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
         self.assertEqual(db.get_channel("demo")["status"], "error")   # and the user hears about the captcha
+
+        # The same for a captcha that shows up late, and for a page that cannot be asked about one.
+        class Late(Counted):
+            stats, checks = ',"videoCount":0', 0
+
+            def locator(self, selector):
+                self.checks += 1
+                if self.checks == 1:
+                    return super().locator(selector)
+                return _Locator(selector, '<div id="captcha-container"></div>')
+
+        class Unreadable(Counted):
+            stats = ',"videoCount":0'
+
+            def locator(self, selector):
+                raise RuntimeError("Execution context was destroyed")
+
+        for page, status in ((Late([_item_list()]), "error"), (Unreadable([_item_list()]), "done")):
+            with self.subTest(type(page).__name__):
+                db, _ = _scrape("zero-captcha-late", page, {"mode": "scan"}, seed)
+                self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
+                self.assertEqual(db.get_channel("demo")["status"], status)
 
         # A quick update or a filtered scan never deletes, whatever the count says.
         for job in ({"mode": "quick"}, {"mode": "scan", "limit": 5}):
@@ -1238,6 +1264,14 @@ class ScrapeTest(unittest.TestCase):
                         lambda db: db.save_channel_info("demo", {"sec_uid": "first-owner"}))
         channel = db.get_channel("demo")
         self.assertEqual((channel["status"], channel["sec_uid"]), ("done", "first-owner"))
+
+        # Nobody knows whose list this is, so it deletes nothing.
+        def seed(db):
+            db.save_channel_info("demo", {"sec_uid": "first-owner"})
+            db.finish_scan("demo", [_video("old")], full=False)
+
+        db, _ = _scrape("owner-unknown-full", NoId([_item_list(("1", 100, 1), ("2", 100, 1))]), {"mode": "scan"}, seed)
+        self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2", "old"})
 
     def test_private_channel_has_no_videos(self):
         class Private(_Page):

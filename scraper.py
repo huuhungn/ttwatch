@@ -542,8 +542,9 @@ class Scraper:
             # The username now belongs to another account: its videos and numbers must not replace those of the first one.
             known = (db.get_channel(key) or {}).get("sec_uid")
             if known and user.get("secUid") and user["secUid"] != known:
-                db.set_status(key, "error", "Tên này nay thuộc tài khoản TikTok khác – dữ liệu cũ được giữ nguyên. Nếu kênh cũ "
-                                            "đã đổi tên, hãy thêm và quét tên mới trước; muốn theo dõi chủ mới thì xóa kênh này rồi thêm lại")
+                db.set_status(key, "error", "Tên này nay thuộc tài khoản TikTok khác – dữ liệu cũ được giữ nguyên. Nếu kênh cũ đã đổi tên: "
+                                            "thêm tên mới và quét toàn bộ video trước khi xóa tên này. Muốn theo dõi chủ mới: xóa kênh này "
+                                            "(mất cả lịch sử) rồi thêm lại")
                 return
 
             stats = {**(info.get("stats") or {}), **{k: v for k, v in (info.get("statsV2") or {}).items() if v not in (None, "")}}
@@ -570,17 +571,17 @@ class Scraper:
                 return
 
             limit, since, until = job.get("limit", 0), job.get("since", 0), job.get("until", 0)
-            video_count = _int(stats.get("videoCount"), None)   # None: TikTok did not say, which is not a channel with 0 videos
+            video_count = _int(stats.get("videoCount"))
             items, seen = [], set()
             done_responses = 0
             idle = 0
             has_more = True
             tail_time = None
             read, unread = set(), set()   # list pages (by cursor) received, and answered without a usable list
-            last_empty = False
+            last_empty = listed = False   # the last page had no videos; some page had
 
             def collect():
-                nonlocal done_responses, has_more, tail_time, last_empty
+                nonlocal done_responses, has_more, tail_time, last_empty, listed
                 new = 0
                 while done_responses < len(responses):
                     r = responses[done_responses]
@@ -591,7 +592,7 @@ class Scraper:
                     except Exception:
                         data = None
                     # Only an answer without an error code and with an explicit hasMore says where the list ends.
-                    if not isinstance(data, dict) or data.get("statusCode") or "hasMore" not in data:
+                    if not isinstance(data, dict) or data.get("statusCode") or data.get("status_code") or "hasMore" not in data:
                         unread.add(cursor)
                         continue
                     read.add(cursor)
@@ -604,6 +605,7 @@ class Scraper:
                     if batch:
                         tail_time = _int(batch[-1].get("createTime"))
                     last_empty = not batch
+                    listed = listed or bool(batch)
                     has_more = bool(data["hasMore"])
                 with self.lock:
                     if self.current:
@@ -616,6 +618,14 @@ class Scraper:
                     return True
                 return bool(since and tail_time and tail_time < since)
 
+            def captcha_unsolved():
+                if items or not self._has_captcha(page):
+                    return False
+                if self._wait_captcha_solved(page, key):
+                    raise CaptchaSolved()
+                db.set_status(key, "error", CAPTCHA_UNSOLVED)
+                return True
+
             # Wait for the channel page to call the video-list API itself (up to 30 x 500 ms).
             self._beat("Đang chờ danh sách video")
             for _ in range(30):
@@ -623,10 +633,7 @@ class Scraper:
                 collect()
                 if items or (responses and not has_more):
                     break
-            if not items and self._has_captcha(page):
-                if self._wait_captcha_solved(page, key):
-                    raise CaptchaSolved()
-                db.set_status(key, "error", CAPTCHA_UNSOLVED)
+            if captcha_unsolved():
                 return
             if not items and video_count:
                 self._flags.add(pacing.BLOCKED)   # TikTok answered with an empty list for a channel that has videos
@@ -640,6 +647,8 @@ class Scraper:
                     idle = 0 if collect() else idle + 1
                     if self._has_captcha(page) and not self._wait_captcha_solved(page, key):
                         page.wait_for_timeout(3000)
+                if captcha_unsolved():   # it can also show up late
+                    return
 
             videos = sorted((_video_row(it, key) for it in items), key=lambda v: v["create_time"], reverse=True)
             if job["mode"] == "scan":
@@ -653,13 +662,14 @@ class Scraper:
             complete = not has_more and not unread - read and bool(items or not video_count)
             # An empty last page with videos still missing is a list cut short or a channel with hidden videos. Nothing tells
             # them apart, so vanished videos are only deleted when neither is possible: the count is known and reached.
-            # No video at all deletes everything, so then every count TikTok sent must be 0 and no captcha may be in the way.
+            # No video at all deletes everything, so then every count TikTok sent must be 0 and the page must be free of captchas.
             if items:
                 whole = not last_empty or bool(video_count) and len(items) >= video_count
             else:
                 counts = {_int((info.get(k) or {}).get("videoCount"), None) for k in ("stats", "statsV2")} - {None}
-                whole = last_empty and counts == {0} and not self._has_captcha(page)
-            full = is_full and complete and whole
+                whole = last_empty and not listed and counts == {0} and not self._has_captcha(page, unknown=True)
+            # Without the account id nobody knows whose list this is.
+            full = is_full and complete and whole and bool(user.get("secUid") or not known)
             db.finish_scan(key, videos, full=full)
 
             if job["mode"] == "quick":
@@ -784,11 +794,11 @@ class Scraper:
         return solved
 
     @staticmethod
-    def _has_captcha(page):
+    def _has_captcha(page, unknown=False):
         try:
             return page.locator("#captcha-container, .captcha_verify_container, [class*='captcha']").count() > 0
         except Exception:
-            return False
+            return unknown
 
 
 MAX_PINNED = 3
