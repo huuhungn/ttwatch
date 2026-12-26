@@ -7,6 +7,7 @@
 - A full scan of a channel that has removed all its videos now removes them here too; before, the old videos and their views stayed. This needs TikTok to report 0 videos and list none, with no captcha on the page. When the video count is missing or contradicts itself or the list, an empty list or an empty last page deletes nothing.
 - A captcha on a channel without videos is shown for you to solve, as on any other channel.
 - A username that now belongs to another TikTok account no longer replaces the videos and numbers of the first one. The scan stops, keeps everything and says so.
+- A channel added again within the few seconds in which its deletion can still be undone no longer disappears when that time is over: it starts over as a new channel.
 - A channel that changed its username on TikTok takes its videos and their view history along: add it under the new name and scan it, and every video the scan reads moves over. Before, the videos stayed with the old name, the new one showed none, and deleting the old name deleted them.
 - Overview charts and *posts per week* follow the days and weeks of your time zone. Before, the last point of the overview charts was dated the next morning in Vietnam, scans before 07:00 counted for the day before, and "this week" began on Thursday at 07:00.
 - Exports: one control character in a caption, name or bio no longer makes the Excel export fail, text that starts with `=` stays text instead of becoming a formula, and the history CSV of a channel holds every snapshot instead of at most 500.

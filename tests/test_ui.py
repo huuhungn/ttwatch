@@ -195,6 +195,21 @@ class UiTest(unittest.TestCase):
         self.db.add_channels(["gamma"])  # restore the data for the other tests
         self.db.set_status("gamma", "error", "Kênh không tồn tại hoặc bị khóa")
 
+    def test_adding_a_channel_again_right_after_deleting_it_starts_over(self):
+        p = self.page
+        self.db.update_meta(["gamma"], note="before")
+        self.open_home()
+        p.click('#table tbody tr:has-text("Gamma")')
+        p.keyboard.press("Delete")
+        p.wait_for_function("document.querySelectorAll('#table tbody tr').length === 2")
+        p.fill("#input", "Gamma")
+        p.click("#btnAdd")
+        p.wait_for_function("document.querySelectorAll('#table tbody tr').length === 3")
+        time.sleep(1.2)   # the delayed delete must not take the new channel away
+        self.assertTrue(self.db.channel_exists("gamma"))
+        self.assertFalse(self.db.get_channel("gamma")["note"])
+        self.db.set_status("gamma", "error", "Kênh không tồn tại hoặc bị khóa")   # as the other tests expect it
+
     def test_palette_and_theme(self):
         p = self.page
         self.open_home()
