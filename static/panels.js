@@ -504,7 +504,7 @@ $("#importOk").onclick = async () => {
   if (!scan) return;
   $("#importOk").disabled = true;
   try {
-    const r = await api("/api/import/channels", { text, scan });
+    const r = await sendChannels("/api/import/channels", { text, scan });
     const parts = [];
     if (r.added.length) parts.push(`Đã thêm ${r.added.length} kênh`);
     if (r.existed.length) parts.push(`${r.existed.length} kênh đã có`);

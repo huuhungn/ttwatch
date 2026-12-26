@@ -1203,6 +1203,13 @@ class ScrapeTest(unittest.TestCase):
                 self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
                 self.assertEqual(db.get_channel("demo")["status"], status)
 
+        # With videos in the list the captcha did not get in the way: an ordinary scan.
+        page = _Page([_item_list(("1", 100, 1), ("2", 100, 1))])
+        page.html = '<div id="captcha-container"></div>'
+        db, _ = _scrape("captcha-but-videos", page, {"mode": "scan"}, seed)
+        self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2"})
+        self.assertEqual(db.get_channel("demo")["status"], "done")
+
         # A quick update or a filtered scan never deletes, whatever the count says.
         for job in ({"mode": "quick"}, {"mode": "scan", "limit": 5}):
             with self.subTest(job):

@@ -341,6 +341,17 @@ $("#btnAdd").onclick = addChannels;
 
 const addScan = mountScanOptions($("#addScan"), "scan-add");
 
+/** Send new channels. One deleted a moment ago and still waiting for an undo starts over: delete it now, then send again. */
+async function sendChannels(url, body) {
+  const r = await api(url, body);
+  const again = r.existed.filter((n) => pendingDelete.has(n.toLowerCase()));
+  if (!again.length) return r;
+  again.forEach((n) => pendingDelete.delete(n.toLowerCase()));   // first, or the delayed delete could still take the new one
+  await api("/api/channels/delete", { usernames: again });
+  const next = await api(url, body);
+  return { ...next, added: [...r.added, ...next.added], existed: r.existed.filter((n) => !again.includes(n)) };
+}
+
 async function addChannels() {
   const text = $("#input").value.trim();
   if (!text) return $("#input").focus();
@@ -348,15 +359,7 @@ async function addChannels() {
   if (!scan) return;
   $("#btnAdd").disabled = true;
   try {
-    const r = await api("/api/channels", { text, scan });
-    // Deleted a moment ago and still waiting for an undo: adding it again means starting over.
-    const again = r.existed.filter((n) => pendingDelete.has(n.toLowerCase()));
-    if (again.length) {
-      await api("/api/channels/delete", { usernames: again });
-      again.forEach((n) => pendingDelete.delete(n.toLowerCase()));
-      r.added.push(...(await api("/api/channels", { text: again.join("\n"), scan })).added);
-      r.existed = r.existed.filter((n) => !again.includes(n));
-    }
+    const r = await sendChannels("/api/channels", { text, scan });
     const parts = [];
     if (r.added.length) parts.push(`Đã thêm ${r.added.length} kênh – quét ${addScan.label()}`);
     if (r.existed.length) parts.push(`${r.existed.length} kênh đã có sẵn`);
@@ -402,7 +405,9 @@ function removeChannels(sel) {
     action: {
       label: "Hoàn tác",
       fn: () => {
-        held().forEach((n) => pendingDelete.delete(n));
+        const back = held();
+        if (back.length < names.length) toast("Kênh đã được thêm lại thì không hoàn tác được", "err");
+        back.forEach((n) => pendingDelete.delete(n));
         lastJson = "";
         load();
       },
