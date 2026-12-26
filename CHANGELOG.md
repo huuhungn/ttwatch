@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A TikTok page that stops responding while it is scanned no longer holds the scan queue until the tool is restarted. After 2 to 2.5 minutes without progress the tool closes its own browser and tries the channel again in a new one, at most three times in all; then the channel shows an error and the queue goes on.
+
 ## 0.6.1 — 2026-12-26
 
 ### Fixed

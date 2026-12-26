@@ -1535,6 +1535,31 @@ class ManualCaptchaTest(unittest.TestCase):
         self.assertEqual([v["id"] for v in db.list_videos("demo")], ["9"])
 
 
+class StuckScanTest(unittest.TestCase):
+    def test_only_a_job_without_a_sign_of_life_loses_its_browser(self):
+        import time
+        from unittest import mock
+
+        import scraper as mod
+
+        scraper = _make_scraper()
+        with mock.patch.object(mod, "_kill_browser") as kill:
+            scraper._free_stuck_scan()   # nothing is running
+            scraper.current = {"username": "demo", "beat": time.time() - mod.STALL_AFTER + 5}
+            scraper._free_stuck_scan()
+            kill.assert_not_called()
+            scraper.current["beat"] = time.time() - mod.STALL_AFTER - 1
+            scraper._free_stuck_scan()
+            scraper._free_stuck_scan()   # the retry gets its own full wait
+            kill.assert_called_once()
+
+    def test_a_browser_ended_by_the_tool_is_a_transient_error(self):
+        from scraper import _is_transient
+
+        for text in ("Page.evaluate: Target crashed", "Mouse.wheel: Target page, context or browser has been closed"):
+            self.assertTrue(_is_transient(RuntimeError(text)), text)
+
+
 class RetryTest(unittest.TestCase):
     def _run_one(self, name, failures):
         db = _fresh_db(name)

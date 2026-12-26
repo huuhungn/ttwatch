@@ -4,10 +4,16 @@ The app runs under uvicorn on a random port with sample DB data and a fake scrap
 threads, no browser). Skipped if the machine has no Chrome/Edge/Playwright Chromium.
 Screenshots are saved to docs/screens/ for a quick look after each run.
 """
+import faulthandler
+import json
 import socket
+import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from test_core import ROOT, _fresh_db, _make_scraper
 
@@ -688,6 +694,95 @@ class UiTest(unittest.TestCase):
         p.click("#setSave")
         p.wait_for_function("!document.querySelector('#dlgSettings').open")
         self.assertEqual(posts, [{"enabled": True}])
+
+
+@unittest.skipUnless(sys.platform == "win32", "the tool ends its browser through PowerShell")
+class StuckPageTest(unittest.TestCase):
+    """A channel page that stops answering while it is scrolled must not hold the scan queue."""
+
+    USER = {"__DEFAULT_SCOPE__": {"webapp.user-detail": {"userInfo": {
+        "user": {"uniqueId": "demo", "nickname": "Demo", "secUid": "s", "createTime": 1}, "stats": {"videoCount": 2}}}}}
+
+    def _scan(self, name, stuck):
+        """Scan @demo in a real browser; the first time the page scrolls it runs the script `stuck`."""
+        import scraper as mod
+        from playwright.sync_api import sync_playwright
+
+        db = _fresh_db(name)
+        db.add_channels(["demo"])
+        scraper = _make_scraper()
+        scraper.RETRY_DELAYS = (0, 0)
+        scraper.current = {"username": "demo", "videos": 0, "started": time.time(), "beat": time.time()}
+        profile = Path(tempfile.mkdtemp(prefix="stuck-profile-"))
+        opened = []
+
+        def item(i):
+            return {"id": str(i), "desc": "", "createTime": i, "stats": {"playCount": 5}, "video": {}}
+
+        def serve(route):
+            url = route.request.url
+            if "/never" in url:
+                return   # never answered
+            if "item_list" in url:
+                more = "cursor=0" in url
+                route.fulfill(json={"hasMore": more, "itemList": [item(2 if more else 1)]})
+                return
+            script = stuck if len(opened) == 1 else "fetch('/api/post/item_list?cursor=1')"
+            route.fulfill(content_type="text/html", body=(
+                f'<body style="height:9000px"><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">'
+                f"{json.dumps(self.USER)}</script><script>fetch('/api/post/item_list?cursor=0');"
+                f"addEventListener('scroll', () => setTimeout(() => {{ {script} }}, 0), {{once: true}})</script>"))
+
+        def browser():
+            if scraper._ctx is None:
+                scraper._pw = sync_playwright().start()
+                for channel in ("msedge", "chrome", None):
+                    try:
+                        scraper._ctx = scraper._pw.chromium.launch_persistent_context(str(profile), channel=channel)
+                        break
+                    except Exception:
+                        continue
+                else:
+                    scraper._close_browser()
+                    raise unittest.SkipTest("no browser available for Playwright")
+                opened.append(channel)
+                scraper._ctx.route("**/*", serve)
+            return scraper._ctx
+
+        def watch():
+            while not over.wait(0.5):
+                scraper._free_stuck_scan()
+
+        scraper._browser = browser
+        browser()   # here, because the scan would report a skip as an error
+        over = threading.Event()
+        # A scan that is never freed would hold the run forever: end it (pytest -s shows where it hung).
+        faulthandler.dump_traceback_later(60, exit=True)
+        try:
+            with mock.patch.object(mod, "STALL_AFTER", 3), mock.patch.object(mod, "PROFILE_DIR", profile), \
+                    mock.patch("traceback.print_exc"):
+                threading.Thread(target=watch, daemon=True).start()
+                outcome = scraper._execute("demo", {"mode": "scan", "limit": 0, "days": 0, "since": 0, "until": 0})
+        finally:
+            over.set()
+            faulthandler.cancel_dump_traceback_later()
+            scraper._close_browser()
+        return db, outcome, len(opened)
+
+    def _check(self, name, stuck):
+        import pacing
+
+        db, outcome, browsers = self._scan(name, stuck)
+        self.assertEqual(browsers, 2)
+        self.assertEqual(db.get_channel("demo")["status"], "done")
+        self.assertEqual([v["id"] for v in db.list_videos("demo")], ["2", "1"])
+        self.assertEqual(outcome, pacing.OK)
+
+    def test_page_that_is_busy_forever(self):
+        self._check("stuck-busy", "while (true) {}")
+
+    def test_page_leaving_for_one_that_never_loads(self):
+        self._check("stuck-leaving", "location.href = '/never'")
 
 
 if __name__ == "__main__":

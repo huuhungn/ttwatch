@@ -4,9 +4,11 @@ TikTok blocks headless mode when loading the video list, so the browser always r
 the "hidden" mode just moves the window off screen.
 """
 import json
+import os
 import queue
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +21,7 @@ from playwright.sync_api import sync_playwright
 import db
 import insights
 import pacing
+import updater
 from paths import APP_NAME, PROFILE_DIR
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{2,24}$")
@@ -45,8 +48,10 @@ TRANSIENT_MARKERS = (
     "execution context was destroyed",
     "net::err_",
     "target page, context or browser has been closed",
+    "target crashed",
 )
-# No sign of life from the running job for this long (seconds) and the page warns that the scan may be stuck.
+# No sign of life from the running job for this long (seconds) and the page warns that the scan may be stuck;
+# soon after, _free_stuck_scan closes the browser.
 # Every wait inside a job is shorter (page load 60 s, captcha steps 2 s, retry pauses 15 s) or reports in as it goes.
 STALL_AFTER = 120
 
@@ -92,6 +97,18 @@ def _is_transient(exc):
         return False
     text = f"{type(exc).__name__}: {exc}".lower()
     return any(marker in text for marker in TRANSIENT_MARKERS)
+
+
+def _kill_browser():
+    """End every browser process that uses the tool's own profile (and no other browser)."""
+    if sys.platform != "win32":
+        return
+    script = ("Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and "
+              "$_.CommandLine.IndexOf($env:TTWATCH_PROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | "
+              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}   # PowerShell 7's modules break Windows PowerShell
+    subprocess.run([updater._powershell(), "-NoProfile", "-NonInteractive", "-Command", script], timeout=60, capture_output=True,
+                   env={**env, "TTWATCH_PROFILE": str(PROFILE_DIR)}, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def _evaluate_after_navigation(page, script):
@@ -254,6 +271,20 @@ class Scraper:
                 self.current["beat"] = time.time()
                 if step:
                     self.current["step"] = step
+
+    def _free_stuck_scan(self):
+        """End the browser of a job that has stopped reporting in.
+
+        Playwright's evaluate, count and mouse calls have no timeout: on a page that is busy, or leaving for one that
+        never loads, they wait forever, and the queue with them. Without its browser the call fails with a transient
+        error, so the job is tried again in a new one.
+        """
+        with self.lock:
+            if not self.current or time.time() - self.current["beat"] <= STALL_AFTER:
+                return
+        print("Trang TikTok không phản hồi, đóng trình duyệt của tool để thử lại.")
+        self._beat("Trang không phản hồi, đang mở lại trình duyệt")   # also gives the retry its own full wait
+        _kill_browser()
 
     def _batch_job_done(self, failed):
         """Count a finished job (failed None: skipped, e.g. the channel was deleted); keep a summary when the queue drains."""
@@ -424,6 +455,7 @@ class Scraper:
         while True:
             time.sleep(30)
             try:
+                self._free_stuck_scan()
                 self._save_errors()
                 if time.monotonic() >= backup_check:
                     backup_check = time.monotonic() + 3600
