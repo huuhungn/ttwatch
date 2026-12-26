@@ -47,17 +47,17 @@ _CAPTCHA_BOX = f":is({CAPTCHA_ANY}):not(html, body)"
 CAPTCHA_VISIBLE = f"{_CAPTCHA_BOX}, {_CAPTCHA_BOX} * >> visible=true"
 # Transient errors (slow network, TikTok navigating away, browser closed) are retried after
 # the delays in Scraper.RETRY_DELAYS; permanent errors are reported immediately.
+BROWSER_GONE = ("target page, context or browser has been closed", "target crashed")
 TRANSIENT_MARKERS = (
     "timeout",
     "timed out",
     "execution context was destroyed",
     "net::err_",
-    "target page, context or browser has been closed",
-    "target crashed",
+    *BROWSER_GONE,
 )
 # No sign of life from the running job for this long (seconds) and the page warns that the scan may be stuck;
 # soon after, _free_stuck_scan closes the browser.
-# Every wait inside a job is shorter (page load 60 s, captcha steps 2 s, retry pauses 15 s) or reports in as it goes.
+# Every wait inside a job is shorter (browser start 90 s, page load 60 s, captcha steps 2 s, retry pauses 15 s) or reports in as it goes.
 STALL_AFTER = 120
 
 
@@ -105,15 +105,25 @@ def _is_transient(exc):
 
 
 def _kill_browser():
-    """End every browser process that uses the tool's own profile (and no other browser)."""
+    """End the browser that uses the tool's own profile, and nothing else. False if there was none to end."""
     if sys.platform != "win32":
-        return
-    script = ("Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and "
-              "$_.CommandLine.IndexOf($env:TTWATCH_PROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | "
-              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+        return False
+    # The path must end where the profile's does: another folder's name may start the same.
+    script = ("$own = [regex]::Escape($env:TTWATCH_PROFILE) + '[\\\\/]?([\"\\s]|$)'; $ended = 0; "
+              "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' or Name='chrome.exe' or Name='chrome-headless-shell.exe'\" | "
+              "Where-Object { $_.CommandLine -match $own } | "
+              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; if ($?) { $ended++ } }; $ended")
     env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}   # PowerShell 7's modules break Windows PowerShell
-    subprocess.run([updater._powershell(), "-NoProfile", "-NonInteractive", "-Command", script], timeout=60, capture_output=True,
-                   env={**env, "TTWATCH_PROFILE": str(PROFILE_DIR)}, creationflags=subprocess.CREATE_NO_WINDOW)
+    # On an overloaded PC the list of processes alone has taken most of a minute.
+    done = subprocess.run([updater._powershell() or "powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                          timeout=180, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          errors="replace", env={**env, "TTWATCH_PROFILE": str(PROFILE_DIR)},
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    out = done.stdout.strip()
+    if out.isdigit() and int(out):
+        return True
+    print(f"Không tìm thấy trình duyệt của tool để đóng: {out}")
+    return False
 
 
 def _evaluate_after_navigation(page, script):
@@ -252,7 +262,8 @@ class Scraper:
             now = time.time()
             current = dict(self.current) if self.current else None
             if current:
-                idle = now - current.get("beat", current["started"])
+                mono = time.monotonic()
+                idle = mono - current.get("beat", mono)
                 current.update(elapsed=int(now - current["started"]), idle=int(idle), stalled=idle > STALL_AFTER)
             batch = None
             if self.batch:
@@ -273,7 +284,7 @@ class Scraper:
         """Report progress on the running job, so the page can tell a slow scan from a stuck one."""
         with self.lock:
             if self.current:
-                self.current["beat"] = time.time()
+                self.current["beat"] = time.monotonic()   # not the clock, which can be set
                 if step:
                     self.current["step"] = step
 
@@ -285,11 +296,11 @@ class Scraper:
         error, so the job is tried again in a new one.
         """
         with self.lock:
-            if not self.current or time.time() - self.current["beat"] <= STALL_AFTER:
+            if not self.current or time.monotonic() - self.current["beat"] <= STALL_AFTER:
                 return
         print("Trang TikTok không phản hồi, đóng trình duyệt của tool để thử lại.")
-        self._beat("Trang không phản hồi, đang mở lại trình duyệt")   # also gives the retry its own full wait
-        _kill_browser()
+        if _kill_browser():
+            self._beat()   # the retry gets its own full wait; if nothing was ended, the page keeps warning
 
     def _batch_job_done(self, failed):
         """Count a finished job (failed None: skipped, e.g. the channel was deleted); keep a summary when the queue drains."""
@@ -356,7 +367,7 @@ class Scraper:
                     with self.lock:
                         now = time.time()
                         self.current = {"username": key, "label": describe_job(job), "videos": 0,
-                                        "total": len(job.get("ids", [])), "started": now, "beat": now,
+                                        "total": len(job.get("ids", [])), "started": now, "beat": time.monotonic(),
                                         "step": "Đang mở trình duyệt"}
                     db.set_status(key, "running")
                     outcome = self._execute(key, job)
@@ -458,9 +469,11 @@ class Scraper:
         last = time.time()
         backup_check = time.monotonic() + 3600   # start-up has just checked; hourly, so a full disk is not hammered
         while True:
+            slept = time.monotonic()
             time.sleep(30)
             try:
-                self._free_stuck_scan()
+                if time.monotonic() - slept < 60:   # longer: the PC was asleep, so a running job had no chance to report in
+                    self._free_stuck_scan()
                 self._save_errors()
                 if time.monotonic() >= backup_check:
                     backup_check = time.monotonic() + 3600
@@ -508,7 +521,7 @@ class Scraper:
             self._beat()   # every launch attempt can take its own while; the stall warning must not count them as one
             try:
                 self._ctx = self._pw.chromium.launch_persistent_context(
-                    str(PROFILE_DIR), channel=channel, headless=False, args=args, locale="vi-VN",
+                    str(PROFILE_DIR), channel=channel, headless=False, args=args, locale="vi-VN", timeout=90000,
                     viewport={"width": 1280, "height": 900})
 
                 break
@@ -647,7 +660,7 @@ class Scraper:
                 with self.lock:
                     if self.current:
                         self.current["videos"] = len(items)
-                        self.current["beat"] = time.time()
+                        self.current["beat"] = time.monotonic()
                 return new
 
             def enough():
@@ -835,7 +848,9 @@ class Scraper:
         """Is a captcha on screen? With `unsure`, also yes for a hidden one and for a page that cannot be asked."""
         try:
             return page.locator(CAPTCHA_ANY if unsure else CAPTCHA_VISIBLE).count() > 0
-        except Exception:
+        except Exception as exc:
+            if not unsure and any(m in str(exc).lower() for m in BROWSER_GONE):
+                raise   # no answer at all: let the job be tried again
             return unsure
 
 

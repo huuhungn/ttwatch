@@ -4,7 +4,6 @@ The app runs under uvicorn on a random port with sample DB data and a fake scrap
 threads, no browser). Skipped if the machine has no Chrome/Edge/Playwright Chromium.
 Screenshots are saved to docs/screens/ for a quick look after each run.
 """
-import faulthandler
 import json
 import socket
 import sys
@@ -722,7 +721,7 @@ class StuckPageTest(unittest.TestCase):
         db.add_channels(["demo"])
         scraper = _make_scraper()
         scraper.RETRY_DELAYS = (0, 0)
-        scraper.current = {"username": "demo", "videos": 0, "started": time.time(), "beat": time.time()}
+        scraper.current = {"username": "demo", "videos": 0, "started": time.time(), "beat": time.monotonic()}
         profile = Path(tempfile.mkdtemp(prefix="stuck-profile-"))
         opened = []
 
@@ -752,27 +751,38 @@ class StuckPageTest(unittest.TestCase):
                     raise unittest.SkipTest("no browser available for Playwright")
                 opened.append(channel)
                 scraper._ctx.route("**/*", serve)
+                scraper._beat()
             return scraper._ctx
 
         def watch():
             while not over.wait(0.5):
                 scraper._free_stuck_scan()
 
-        scraper._browser = browser
-        browser()   # here, because the scan would report a skip as an error
-        over = threading.Event()
-        # A scan that is never freed would hold the run forever: end it (pytest -s shows where it hung).
-        faulthandler.dump_traceback_later(60, exit=True)
-        try:
-            with mock.patch.object(mod, "STALL_AFTER", 3), mock.patch.object(mod, "PROFILE_DIR", profile), \
-                    mock.patch("traceback.print_exc"):
+        def scan():
+            try:
+                browser()   # here, because the scan would report a skip as an error
                 threading.Thread(target=watch, daemon=True).start()
-                outcome = scraper._execute("demo", {"mode": "scan", "limit": 0, "days": 0, "since": 0, "until": 0})
-        finally:
+                ended.append(scraper._execute("demo", {"mode": "scan", "limit": 0, "days": 0, "since": 0, "until": 0}))
+            except BaseException as exc:
+                ended.append(exc)
+            finally:
+                over.set()
+                scraper._close_browser()
+
+        scraper._browser = browser
+        over, ended = threading.Event(), []
+        # In a thread of its own: a scan that is never freed then fails this test instead of holding the whole run.
+        worker = threading.Thread(target=scan, daemon=True)
+        with mock.patch.object(mod, "STALL_AFTER", 10), mock.patch.object(mod, "PROFILE_DIR", profile), \
+                mock.patch("traceback.print_exc"):
+            worker.start()
+            worker.join(240)   # generous: an overloaded PC needs a minute to list its processes
             over.set()
-            faulthandler.cancel_dump_traceback_later()
-            scraper._close_browser()
-        return db, outcome, len(opened)
+        if worker.is_alive():
+            self.fail("the scan is still stuck")
+        if isinstance(ended[0], BaseException):
+            raise ended[0]
+        return db, ended[0], len(opened)
 
     def _check(self, name, stuck):
         import pacing

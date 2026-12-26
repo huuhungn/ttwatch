@@ -704,11 +704,12 @@ class QueueTest(unittest.TestCase):
     def test_status_tells_a_slow_scan_from_a_stuck_one(self):
         s = self.scraper
         now = time.time()
-        s.current = {"username": "demo", "label": "x", "videos": 0, "total": 0, "started": now - 300, "beat": now - 5}
+        s.current = {"username": "demo", "label": "x", "videos": 0, "total": 0, "started": now - 300,
+                     "beat": time.monotonic() - 5}
         current = s.status()["current"]
         self.assertFalse(current["stalled"])
         self.assertGreaterEqual(current["elapsed"], 300)
-        s.current["beat"] = now - 200
+        s.current["beat"] = time.monotonic() - 200
         current = s.status()["current"]
         self.assertTrue(current["stalled"])
         self.assertGreaterEqual(current["idle"], 200)
@@ -1537,21 +1538,89 @@ class ManualCaptchaTest(unittest.TestCase):
 
 class StuckScanTest(unittest.TestCase):
     def test_only_a_job_without_a_sign_of_life_loses_its_browser(self):
-        import time
-        from unittest import mock
-
         import scraper as mod
 
         scraper = _make_scraper()
-        with mock.patch.object(mod, "_kill_browser") as kill:
+        with mock.patch.object(mod, "_kill_browser", return_value=False) as kill:
             scraper._free_stuck_scan()   # nothing is running
-            scraper.current = {"username": "demo", "beat": time.time() - mod.STALL_AFTER + 5}
+            scraper.current = {"username": "demo", "started": time.time(), "beat": time.monotonic() - mod.STALL_AFTER + 5}
             scraper._free_stuck_scan()
             kill.assert_not_called()
-            scraper.current["beat"] = time.time() - mod.STALL_AFTER - 1
+            scraper.current["beat"] = time.monotonic() - mod.STALL_AFTER - 1
+            scraper._free_stuck_scan()
+            self.assertTrue(scraper.status()["current"]["stalled"])   # nothing was ended: keep warning, try again
+            kill.return_value = True
             scraper._free_stuck_scan()
             scraper._free_stuck_scan()   # the retry gets its own full wait
-            kill.assert_called_once()
+            self.assertEqual(kill.call_count, 2)
+            self.assertFalse(scraper.status()["current"]["stalled"])
+
+    def test_waking_from_sleep_does_not_count_as_stuck(self):
+        class Stop(Exception):
+            pass
+
+        for slept, checks in ((30, 1), (3600, 0)):
+            with self.subTest(slept=slept):
+                scraper, clock = _make_scraper(), [1000.0]
+
+                def sleep(seconds):
+                    if clock[0] > 1000:
+                        raise Stop
+                    clock[0] += slept
+
+                with mock.patch("time.sleep", sleep), mock.patch("time.monotonic", lambda: clock[0]), \
+                        mock.patch.object(scraper, "_free_stuck_scan") as free, mock.patch.object(scraper, "_save_errors", side_effect=Stop), \
+                        mock.patch("traceback.print_exc"):
+                    with self.assertRaises(Stop):
+                        scraper._auto_refresh_loop()
+                self.assertEqual(free.call_count, checks)
+
+    @unittest.skipUnless(sys.platform == "win32", "the tool ends its browser through PowerShell")
+    def test_only_a_browser_with_the_tool_profile_is_ended(self):
+        import subprocess
+
+        import scraper as mod
+
+        folder = Path(tempfile.mkdtemp(prefix="kill-"))
+        profile = folder / "hồ sơ (1)" / "browser_data"
+        chrome = folder / "chrome.exe"   # any program will do: it is told from others by its name and command line
+        shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", chrome)
+        ping = Path(os.environ["SystemRoot"]) / "System32" / "ping.exe"
+
+        def start(program, path):
+            # ping -n 100 127.0.0.1 <path> is refused, so the path goes in as the (ignored) program name.
+            return subprocess.Popen(f'"{program}" -n 100 127.0.0.1', executable=str(program)) if path is None else \
+                subprocess.Popen(f'"--user-data-dir={path}" -n 100 127.0.0.1', executable=str(program))
+
+        runs = {"own": start(chrome, profile), "sibling": start(chrome, f"{profile}2"),
+                "inside": start(chrome, profile / "x"), "none": start(chrome, None), "other program": start(ping, profile)}
+        try:
+            with mock.patch.object(mod, "PROFILE_DIR", profile):
+                self.assertTrue(mod._kill_browser())
+                runs["own"].wait(10)
+                self.assertEqual([n for n, p in runs.items() if p.poll() is not None], ["own"])
+                with mock.patch("builtins.print"):
+                    self.assertFalse(mod._kill_browser())   # nothing left to end
+        finally:
+            for p in runs.values():
+                p.kill()
+                p.wait()
+
+    def test_captcha_check_does_not_hide_that_the_browser_is_gone(self):
+        from scraper import Scraper
+
+        class Gone:
+            def __init__(self, text):
+                self.text = text
+
+            def locator(self, selector):
+                raise RuntimeError(self.text)
+
+        closed = Gone("Locator.count: Target page, context or browser has been closed")
+        with self.assertRaises(RuntimeError):
+            Scraper._has_captcha(closed)
+        self.assertTrue(Scraper._has_captcha(closed, unsure=True))
+        self.assertFalse(Scraper._has_captcha(Gone("Execution context was destroyed")))
 
     def test_a_browser_ended_by_the_tool_is_a_transient_error(self):
         from scraper import _is_transient
