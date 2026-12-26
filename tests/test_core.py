@@ -1155,6 +1155,9 @@ class ScrapeTest(unittest.TestCase):
             "zero-without-a-list": (',"videoCount":0', [], False),
             "zero-but-videos-without-id": (',"videoCount":0', [no_id], False),
             "missing-with-an-empty-last-page": ("", [_item_list(("1", 100, 1), has_more=True), _item_list()], False),
+            "zero-but-a-video-is-listed": (',"videoCount":0', [_item_list(("1", 100, 1), has_more=True), _item_list()], False),
+            "zero-in-one-of-two-counts": (',"videoCount":12},"statsV2":{"videoCount":"0"', [_item_list()], False),
+            "zero-in-both-counts": (',"videoCount":0},"statsV2":{"videoCount":"0"', [_item_list()], True),
         }
         for name, (stats, pages, deleted) in cases.items():
             with self.subTest(name):
@@ -1163,6 +1166,13 @@ class ScrapeTest(unittest.TestCase):
                 db, _ = _scrape(f"zero-{name}", page, {"mode": "scan"}, seed)
                 self.assertEqual("old" not in [v["id"] for v in db.list_videos("demo")], deleted)
                 self.assertEqual(db.get_channel("demo")["full_scan_at"] is not None, deleted)
+
+        # A captcha on the page: the empty list may be TikTok holding the videos back.
+        page = Counted([_item_list()])
+        page.stats = ',"videoCount":0'
+        page.html = '<div id="captcha-container"></div>'
+        db, _ = _scrape("zero-captcha", page, {"mode": "scan"}, seed)
+        self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
 
         # A quick update or a filtered scan never deletes, whatever the count says.
         for job in ({"mode": "quick"}, {"mode": "scan", "limit": 5}):

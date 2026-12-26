@@ -646,7 +646,12 @@ class Scraper:
             complete = not has_more and not unread - read and bool(items or not video_count)
             # An empty last page with videos still missing is a list cut short or a channel with hidden videos. Nothing tells
             # them apart, so vanished videos are only deleted when neither is possible: the count is known and reached.
-            whole = video_count is not None and len(items) >= video_count if last_empty else bool(items)
+            # No video at all deletes everything, so then every count TikTok sent must be 0 and no captcha may be in the way.
+            if items:
+                whole = not last_empty or bool(video_count) and len(items) >= video_count
+            else:
+                counts = {_int((info.get(k) or {}).get("videoCount"), None) for k in ("stats", "statsV2")} - {None}
+                whole = last_empty and counts == {0} and not self._has_captcha(page)
             full = is_full and complete and whole
             db.finish_scan(key, videos, full=full)
 
