@@ -2,7 +2,7 @@ const tiktokUrl = (c) => `https://www.tiktok.com/@${c.unique_id || c.username}`;
 const videosUrl = (c) => `${location.origin}/videos?u=${encodeURIComponent(c.username)}`;
 let worker = {};
 let sparks = {}; // username -> [follow...] for the trend column
-const pendingDelete = new Set(); // hidden channels, deleted for real only once the undo window expires
+const pendingDelete = new Map(); // hidden channels -> the names deleted with them, deleted for real only once the undo window expires
 let firstLoad = true;
 
 // Remediation hints for common errors; the original message is still shown verbatim.
@@ -125,7 +125,7 @@ async function load() {
     renderWorker();
     renderInterrupted(data.interrupted || 0);
     const rows = data.channels.filter((c) => !pendingDelete.has(c.username));
-    const json = JSON.stringify([rows, [...pendingDelete]]);
+    const json = JSON.stringify([rows, [...pendingDelete.keys()]]);
     if (json !== lastJson) {
       lastJson = json;
       window.channelRows = rows;
@@ -341,6 +341,17 @@ $("#btnAdd").onclick = addChannels;
 
 const addScan = mountScanOptions($("#addScan"), "scan-add");
 
+/** Send new channels. One deleted a moment ago and still waiting for an undo starts over: delete it now, then send again. */
+async function sendChannels(url, body) {
+  const r = await api(url, body);
+  const again = r.existed.filter((n) => pendingDelete.has(n.toLowerCase()));
+  if (!again.length) return r;
+  again.forEach((n) => pendingDelete.delete(n.toLowerCase()));   // first, or the delayed delete could still take the new one
+  await api("/api/channels/delete", { usernames: again });
+  const next = await api(url, body);
+  return { ...next, added: [...r.added, ...next.added], existed: r.existed.filter((n) => !again.includes(n)) };
+}
+
 async function addChannels() {
   const text = $("#input").value.trim();
   if (!text) return $("#input").focus();
@@ -348,7 +359,7 @@ async function addChannels() {
   if (!scan) return;
   $("#btnAdd").disabled = true;
   try {
-    const r = await api("/api/channels", { text, scan });
+    const r = await sendChannels("/api/channels", { text, scan });
     const parts = [];
     if (r.added.length) parts.push(`Đã thêm ${r.added.length} kênh – quét ${addScan.label()}`);
     if (r.existed.length) parts.push(`${r.existed.length} kênh đã có sẵn`);
@@ -382,32 +393,35 @@ async function scanChannels(sel) {
 const UNDO_MS = window.UNDO_MS || 8000;
 function removeChannels(sel) {
   const names = sel.map((c) => c.username);
-  names.forEach((n) => pendingDelete.add(n));
+  // Only what this delete still holds: a name can be undone, added again or deleted a second time meanwhile.
+  const held = () => names.filter((n) => pendingDelete.get(n) === names);
+  names.forEach((n) => pendingDelete.set(n, names));
   table.clearSelection();
   lastJson = "";
   load();
-  let undone = false;
   const label = names.length === 1 ? `@${sel[0].unique_id || sel[0].username}` : `${names.length} kênh`;
   toast(`Đã xóa ${label} cùng toàn bộ video`, "", {
     ms: UNDO_MS,
     action: {
       label: "Hoàn tác",
       fn: () => {
-        undone = true;
-        names.forEach((n) => pendingDelete.delete(n));
+        const back = held();
+        if (back.length < names.length) toast("Kênh đã được thêm lại thì không hoàn tác được", "err");
+        back.forEach((n) => pendingDelete.delete(n));
         lastJson = "";
         load();
       },
     },
   });
   setTimeout(async () => {
-    if (undone) return;
+    const left = held();
+    if (!left.length) return;
     try {
-      await api("/api/channels/delete", { usernames: names });
+      await api("/api/channels/delete", { usernames: left });
     } catch (e) {
       toast("Không xóa được: " + e.message, "err");
     } finally {
-      names.forEach((n) => pendingDelete.delete(n));
+      left.forEach((n) => pendingDelete.delete(n));
       lastJson = "";
       load();
     }

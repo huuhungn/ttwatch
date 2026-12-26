@@ -88,6 +88,7 @@ Double-click a channel (or press Enter). It has summary cards, a `Phân tích` (
 |---|---|
 | Verification required (captcha) | The browser window appears by itself: solve the captcha within 3 minutes and the tool resumes scanning. If time runs out, the tool reports an error and only shows the window again after 10 minutes; rescan when you are present. |
 | Channel does not exist or is locked | Check the username. |
+| The username now belongs to another TikTok account | Nothing was changed. If the channel you follow was renamed, add its new name and scan **all** its videos: every video the scan reads moves there. Only then delete this name. Deleting removes the videos still listed under it and its follower history, which does not move. To follow the new owner instead, delete the channel and add it again. If two channels you follow swapped names, neither can move: delete one of them and add it again. |
 | Interrupted | The tool was closed during a scan; click `Quét lại các kênh này` (Rescan these channels) in the yellow bar. |
 | Browser profile is in use | Close the other browser window or tool that uses the same data folder. |
 | Network error, timeout | The tool retries up to 3 times automatically; if it still fails, try again later. |

@@ -228,10 +228,9 @@ def finish_scan(key, videos, full):
                           (v["id"], key, v["description"], v["create_time"], v["duration"], v["cover"], v["play"],
                            v["digg"], v["comment"], v["share"], v["collect"], v["music"], v["is_ad"], now))
         if full:
-            # Full scan: videos no longer in the list TikTok returns are deleted from the DB.
+            # Full scan: videos no longer in the list TikTok returns are deleted from the DB, all of them when it is empty.
             ids = [v["id"] for v in videos]
-            if ids:
-                c.execute(f"DELETE FROM videos WHERE username=? AND id NOT IN ({','.join('?' * len(ids))})", (key, *ids))
+            c.execute(f"DELETE FROM videos WHERE username=? AND id NOT IN ({','.join('?' * len(ids))})", (key, *ids))
             c.execute("UPDATE channels SET full_scan_at=? WHERE username=?", (now, key))
         # Also for the name that lost its videos, or the overview would count their views twice.
         for name in touched:

@@ -1134,6 +1134,152 @@ class ScrapeTest(unittest.TestCase):
                 self.assertIsNotNone(channel["full_scan_at"])
                 self.assertEqual(channel["message"], "")
 
+    def test_full_scan_of_an_empty_list_deletes_only_when_the_channel_reports_zero_videos(self):
+        def seed(db):
+            db.finish_scan("demo", [_video("old")], full=False)
+
+        class Counted(_Page):
+            stats = ""
+
+            def evaluate(self, script):
+                value = super().evaluate(script)
+                return value.replace(',"videoCount":2', self.stats) if value else value
+
+        no_id = _Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": False, "itemList": [{"desc": ""}]})
+        no_id_first = _Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": True, "itemList": [{"desc": ""}]})
+        refused = _Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": False, "status_code": 10101, "itemList": []})
+        cases = {   # name: (videoCount as sent, list pages, are the stored videos deleted)
+            "zero": (',"videoCount":0', [_item_list()], True),
+            "zero-without-item-list": (   # what TikTok really sends for a channel with no videos
+                ',"videoCount":0', [_Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": False, "statusCode": 0})], True),
+            "zero-as-text": (',"videoCount":"0"', [_item_list()], True),
+            "missing": ("", [_item_list()], False),
+            "null": (',"videoCount":null', [_item_list()], False),
+            "unreadable": (',"videoCount":"n/a"', [_item_list()], False),
+            "zero-without-a-list": (',"videoCount":0', [], False),
+            "zero-but-videos-without-id": (',"videoCount":0', [no_id], False),
+            "zero-but-videos-without-id-then-an-empty-page": (',"videoCount":0', [no_id_first, _item_list()], False),
+            "zero-but-the-list-is-refused": (',"videoCount":0', [refused], False),
+            "missing-with-an-empty-last-page": ("", [_item_list(("1", 100, 1), has_more=True), _item_list()], False),
+            "zero-but-a-video-is-listed": (',"videoCount":0', [_item_list(("1", 100, 1), has_more=True), _item_list()], False),
+            "zero-in-one-of-two-counts": (',"videoCount":12},"statsV2":{"videoCount":"0"', [_item_list()], False),
+            "zero-in-both-counts": (',"videoCount":0},"statsV2":{"videoCount":"0"', [_item_list()], True),
+        }
+        for name, (stats, pages, deleted) in cases.items():
+            with self.subTest(name):
+                page = Counted(pages)
+                page.stats = stats
+                db, _ = _scrape(f"zero-{name}", page, {"mode": "scan"}, seed)
+                self.assertEqual("old" not in [v["id"] for v in db.list_videos("demo")], deleted)
+                self.assertEqual(db.get_channel("demo")["full_scan_at"] is not None, deleted)
+
+        # A captcha on the page: the empty list may be TikTok holding the videos back.
+        page = Counted([_item_list()])
+        page.stats = ',"videoCount":0'
+        page.html = '<div id="captcha-container"></div>'
+        db, _ = _scrape("zero-captcha", page, {"mode": "scan"}, seed)
+        self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
+        self.assertEqual(db.get_channel("demo")["status"], "error")   # and the user hears about the captcha
+
+        # The same for a captcha that shows up late, and for a page that cannot be asked about one.
+        class Late(Counted):
+            stats, checks = ',"videoCount":0', 0
+
+            def locator(self, selector):
+                self.checks += 1
+                if self.checks == 1:
+                    return super().locator(selector)
+                return _Locator(selector, '<div id="captcha-container"></div>')
+
+        class Unreadable(Counted):
+            stats = ',"videoCount":0'
+
+            def locator(self, selector):
+                raise RuntimeError("Execution context was destroyed")
+
+        for page, status in ((Late([_item_list()]), "error"), (Unreadable([_item_list()]), "done")):
+            with self.subTest(type(page).__name__):
+                db, _ = _scrape("zero-captcha-late", page, {"mode": "scan"}, seed)
+                self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
+                self.assertEqual(db.get_channel("demo")["status"], status)
+
+        # With videos in the list the captcha did not get in the way: an ordinary scan.
+        page = _Page([_item_list(("1", 100, 1), ("2", 100, 1))])
+        page.html = '<div id="captcha-container"></div>'
+        db, _ = _scrape("captcha-but-videos", page, {"mode": "scan"}, seed)
+        self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2"})
+        self.assertEqual(db.get_channel("demo")["status"], "done")
+
+        # A quick update or a filtered scan never deletes, whatever the count says.
+        for job in ({"mode": "quick"}, {"mode": "scan", "limit": 5}):
+            with self.subTest(job):
+                page = Counted([_item_list()])
+                page.stats = ',"videoCount":0'
+                db, _ = _scrape(f"zero-job-{len(job)}", page, job, seed)
+                self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
+
+    def test_username_taken_over_by_another_account_changes_nothing(self):
+        def seed(db):
+            db.save_channel_info("demo", {"sec_uid": "first-owner", "followers": 9})
+            db.finish_scan("demo", [_video("old")], full=True)
+
+        class Owner(_Page):
+            swap = ("", "")
+
+            def evaluate(self, script):
+                value = super().evaluate(script)
+                return value.replace(*self.swap) if value else value
+
+        none, private = ('"videoCount":2', '"videoCount":0'), ('"privateAccount":false', '"privateAccount":true')
+        cases = {   # name: (list page, what differs in the channel page, job)
+            "no-videos": (_item_list(), none, {"mode": "scan"}),
+            "with-videos": (_item_list(("new", 100, 1), ("new2", 100, 1)), ("", ""), {"mode": "scan"}),
+            "private": (_item_list(), private, {"mode": "scan"}),
+            "quick": (_item_list(("new", 100, 1)), ("", ""), {"mode": "quick"}),
+        }
+        for name, (reply, swap, job) in cases.items():
+            with self.subTest(name):
+                page = Owner([reply])
+                page.swap = swap
+                db, scraper = _scrape(f"owner-{name}", page, job, seed)
+                self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
+                channel = db.get_channel("demo")
+                self.assertEqual(channel["status"], "error")
+                self.assertIn("tài khoản TikTok khác", channel["message"])
+                # The first owner is remembered, or the next scan would take the new one for the same account and delete.
+                self.assertEqual((channel["sec_uid"], channel["followers"]), ("first-owner", 9))
+                with db._conn() as c:
+                    self.assertEqual(c.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 1)
+                self.assertEqual(scraper._flags, set())   # TikTok did not push back: no pause for the queue
+                self.assertTrue(page.closed)
+
+        # Deleting the name and adding it again starts over with the new owner.
+        db.delete_channels(["demo"])
+        db.add_channels(["demo"])
+        scraper._browser = lambda: _Context(_Page([_item_list(("new", 100, 1))]))
+        scraper._scrape("demo", {"mode": "scan"})
+        self.assertEqual([v["id"] for v in db.list_videos("demo")], ["new"])
+        self.assertEqual(db.get_channel("demo")["sec_uid"], "s")
+
+    def test_account_id_missing_from_the_page_keeps_the_known_one(self):
+        class NoId(_Page):
+            def evaluate(self, script):
+                value = super().evaluate(script)
+                return value.replace('"secUid":"s",', "") if value else value
+
+        db, _ = _scrape("owner-unknown", NoId([_item_list(("1", 100, 1))]), {"mode": "scan"},
+                        lambda db: db.save_channel_info("demo", {"sec_uid": "first-owner"}))
+        channel = db.get_channel("demo")
+        self.assertEqual((channel["status"], channel["sec_uid"]), ("done", "first-owner"))
+
+        # Nobody knows whose list this is, so it deletes nothing.
+        def seed(db):
+            db.save_channel_info("demo", {"sec_uid": "first-owner"})
+            db.finish_scan("demo", [_video("old")], full=False)
+
+        db, _ = _scrape("owner-unknown-full", NoId([_item_list(("1", 100, 1), ("2", 100, 1))]), {"mode": "scan"}, seed)
+        self.assertEqual({v["id"] for v in db.list_videos("demo")}, {"1", "2", "old"})
+
     def test_private_channel_has_no_videos(self):
         class Private(_Page):
             def evaluate(self, script):
