@@ -563,7 +563,7 @@ class Scraper:
                 return
 
             limit, since, until = job.get("limit", 0), job.get("since", 0), job.get("until", 0)
-            video_count = _int(stats.get("videoCount"))
+            video_count = _int(stats.get("videoCount"), None)   # None: TikTok did not say, which is not a channel with 0 videos
             items, seen = [], set()
             done_responses = 0
             idle = 0
@@ -645,8 +645,9 @@ class Scraper:
             is_full = job["mode"] == "scan" and not (limit or since or until)
             complete = not has_more and not unread - read and bool(items or not video_count)
             # An empty last page with videos still missing is a list cut short or a channel with hidden videos. Nothing tells
-            # them apart, so vanished videos are only deleted when neither is possible.
-            full = is_full and complete and not (last_empty and len(items) < video_count)
+            # them apart, so vanished videos are only deleted when neither is possible: the count is known and reached.
+            whole = video_count is not None and len(items) >= video_count if last_empty else bool(items)
+            full = is_full and complete and whole
             db.finish_scan(key, videos, full=full)
 
             if job["mode"] == "quick":
@@ -817,11 +818,11 @@ def describe_job(job):
     return "Quét " + (", ".join(parts) if parts else "toàn bộ video")
 
 
-def _int(v):
+def _int(v, default=0):
     try:
         return int(v)
     except (TypeError, ValueError):
-        return 0
+        return default
 
 
 def _video_detail(raw):

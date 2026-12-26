@@ -1134,6 +1134,44 @@ class ScrapeTest(unittest.TestCase):
                 self.assertIsNotNone(channel["full_scan_at"])
                 self.assertEqual(channel["message"], "")
 
+    def test_full_scan_of_an_empty_list_deletes_only_when_the_channel_reports_zero_videos(self):
+        def seed(db):
+            db.finish_scan("demo", [_video("old")], full=False)
+
+        class Counted(_Page):
+            stats = ""
+
+            def evaluate(self, script):
+                value = super().evaluate(script)
+                return value.replace(',"videoCount":2', self.stats) if value else value
+
+        no_id = _Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": False, "itemList": [{"desc": ""}]})
+        cases = {   # name: (videoCount as sent, list pages, are the stored videos deleted)
+            "zero": (',"videoCount":0', [_item_list()], True),
+            "zero-as-text": (',"videoCount":"0"', [_item_list()], True),
+            "missing": ("", [_item_list()], False),
+            "null": (',"videoCount":null', [_item_list()], False),
+            "unreadable": (',"videoCount":"n/a"', [_item_list()], False),
+            "zero-without-a-list": (',"videoCount":0', [], False),
+            "zero-but-videos-without-id": (',"videoCount":0', [no_id], False),
+            "missing-with-an-empty-last-page": ("", [_item_list(("1", 100, 1), has_more=True), _item_list()], False),
+        }
+        for name, (stats, pages, deleted) in cases.items():
+            with self.subTest(name):
+                page = Counted(pages)
+                page.stats = stats
+                db, _ = _scrape(f"zero-{name}", page, {"mode": "scan"}, seed)
+                self.assertEqual("old" not in [v["id"] for v in db.list_videos("demo")], deleted)
+                self.assertEqual(db.get_channel("demo")["full_scan_at"] is not None, deleted)
+
+        # A quick update or a filtered scan never deletes, whatever the count says.
+        for job in ({"mode": "quick"}, {"mode": "scan", "limit": 5}):
+            with self.subTest(job):
+                page = Counted([_item_list()])
+                page.stats = ',"videoCount":0'
+                db, _ = _scrape(f"zero-job-{len(job)}", page, job, seed)
+                self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
+
     def test_private_channel_has_no_videos(self):
         class Private(_Page):
             def evaluate(self, script):
