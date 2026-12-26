@@ -4,6 +4,7 @@
 
 ### Fixed
 - A TikTok page that stops responding while it is scanned no longer holds the scan queue until the tool is restarted. After 2 to 2.5 minutes without progress the tool closes its own browser and tries the channel again in a new one, at most three times in all; then the channel shows an error and the queue goes on.
+- A captcha element that TikTok leaves hidden in the page is no longer taken for a captcha to solve. Before, it brought up the browser window with nothing to solve, slowed the queue down, and after a solved captcha could end the scan with "not solved". A full scan still deletes no videos on account of an empty list while such an element is there.
 
 ## 0.6.1 — 2026-12-26
 

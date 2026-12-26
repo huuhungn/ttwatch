@@ -40,6 +40,11 @@ WRAP_CLOSE = ")]}>\"'\u201d\u2019\u00bb"
 TRAILING_PUNCT = "!?:\u2026"
 CAPTCHA_UNSOLVED = ("Bị captcha – chưa giải được. Quét lại để tool hiện cửa sổ trình duyệt cho bạn giải "
                     "(hoặc bật 'Hiện cửa sổ trình duyệt' trong Cài đặt)")
+CAPTCHA_ANY = "#captcha-container, .captcha_verify_container, [class*='captcha']"
+# What the user can see of it. TikTok marks <body> with a captcha class too, and a container without a size can hold a
+# puzzle that has one, so the page itself does not count and the contents do.
+_CAPTCHA_BOX = f":is({CAPTCHA_ANY}):not(html, body)"
+CAPTCHA_VISIBLE = f"{_CAPTCHA_BOX}, {_CAPTCHA_BOX} * >> visible=true"
 # Transient errors (slow network, TikTok navigating away, browser closed) are retried after
 # the delays in Scraper.RETRY_DELAYS; permanent errors are reported immediately.
 TRANSIENT_MARKERS = (
@@ -699,7 +704,7 @@ class Scraper:
                 whole = not last_empty or bool(video_count) and len(items) >= video_count
             else:
                 counts = {_int((info.get(k) or {}).get("videoCount"), None) for k in ("stats", "statsV2")} - {None}
-                whole = last_empty and not listed and counts == {0} and not self._has_captcha(page, unknown=True)
+                whole = last_empty and not listed and counts == {0} and not self._has_captcha(page, unsure=True)
             # Without the account id nobody knows whose list this is.
             full = is_full and complete and whole and bool(user.get("secUid") or not known)
             db.finish_scan(key, videos, full=full)
@@ -826,11 +831,12 @@ class Scraper:
         return solved
 
     @staticmethod
-    def _has_captcha(page, unknown=False):
+    def _has_captcha(page, unsure=False):
+        """Is a captcha on screen? With `unsure`, also yes for a hidden one and for a page that cannot be asked."""
         try:
-            return page.locator("#captcha-container, .captcha_verify_container, [class*='captcha']").count() > 0
+            return page.locator(CAPTCHA_ANY if unsure else CAPTCHA_VISIBLE).count() > 0
         except Exception:
-            return unknown
+            return unsure
 
 
 MAX_PINNED = 3

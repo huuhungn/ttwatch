@@ -696,12 +696,22 @@ class UiTest(unittest.TestCase):
         self.assertEqual(posts, [{"enabled": True}])
 
 
+def _channel_html(videos, script, body=""):
+    """A TikTok channel page for @demo that states `videos` as its video count and runs `script`."""
+    data = {"__DEFAULT_SCOPE__": {"webapp.user-detail": {"userInfo": {
+        "user": {"uniqueId": "demo", "nickname": "Demo", "secUid": "s", "createTime": 1}, "stats": {"videoCount": videos}}}}}
+    return (f'<body style="height:9000px">{body}<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">'
+            f"{json.dumps(data)}</script><script>{script}</script>")
+
+
+def _list_page(*ids, more=False):
+    return {"hasMore": more, "itemList": [
+        {"id": str(i), "desc": "", "createTime": i, "stats": {"playCount": 5}, "video": {}} for i in ids]}
+
+
 @unittest.skipUnless(sys.platform == "win32", "the tool ends its browser through PowerShell")
 class StuckPageTest(unittest.TestCase):
     """A channel page that stops answering while it is scrolled must not hold the scan queue."""
-
-    USER = {"__DEFAULT_SCOPE__": {"webapp.user-detail": {"userInfo": {
-        "user": {"uniqueId": "demo", "nickname": "Demo", "secUid": "s", "createTime": 1}, "stats": {"videoCount": 2}}}}}
 
     def _scan(self, name, stuck):
         """Scan @demo in a real browser; the first time the page scrolls it runs the script `stuck`."""
@@ -716,22 +726,17 @@ class StuckPageTest(unittest.TestCase):
         profile = Path(tempfile.mkdtemp(prefix="stuck-profile-"))
         opened = []
 
-        def item(i):
-            return {"id": str(i), "desc": "", "createTime": i, "stats": {"playCount": 5}, "video": {}}
-
         def serve(route):
             url = route.request.url
             if "/never" in url:
                 return   # never answered
             if "item_list" in url:
-                more = "cursor=0" in url
-                route.fulfill(json={"hasMore": more, "itemList": [item(2 if more else 1)]})
+                route.fulfill(json=_list_page(2, more=True) if "cursor=0" in url else _list_page(1))
                 return
             script = stuck if len(opened) == 1 else "fetch('/api/post/item_list?cursor=1')"
-            route.fulfill(content_type="text/html", body=(
-                f'<body style="height:9000px"><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">'
-                f"{json.dumps(self.USER)}</script><script>fetch('/api/post/item_list?cursor=0');"
-                f"addEventListener('scroll', () => setTimeout(() => {{ {script} }}, 0), {{once: true}})</script>"))
+            route.fulfill(content_type="text/html", body=_channel_html(2, (
+                "fetch('/api/post/item_list?cursor=0');"
+                f"addEventListener('scroll', () => setTimeout(() => {{ {script} }}, 0), {{once: true}})")))
 
         def browser():
             if scraper._ctx is None:
@@ -783,6 +788,157 @@ class StuckPageTest(unittest.TestCase):
 
     def test_page_leaving_for_one_that_never_loads(self):
         self._check("stuck-leaving", "location.href = '/never'")
+
+
+class CaptchaOnPageTest(unittest.TestCase):
+    """Only a captcha the user can see asks for help; whether an element is shown takes a real browser."""
+
+    HIDDEN = '<div class="captcha-verify-container" style="display:none">left over</div>'
+    PUZZLE = '<div class="captcha-verify-container" style="position:fixed;top:0;width:380px;height:374px">puzzle</div>'
+
+    @classmethod
+    def setUpClass(cls):
+        from playwright.sync_api import sync_playwright
+
+        cls.pw = sync_playwright().start()
+        for channel in ("msedge", "chrome", None):
+            try:
+                cls.browser = cls.pw.chromium.launch(channel=channel)
+                return
+            except Exception:
+                continue
+        cls.pw.stop()
+        raise unittest.SkipTest("no browser available for Playwright")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+
+    def setUp(self):
+        self.ctx = self.browser.new_context()
+        self.addCleanup(self.ctx.close)
+
+    def _seen(self, html, **kwargs):
+        from scraper import Scraper
+
+        page = self.ctx.new_page()
+        try:
+            page.set_content(html)
+            return Scraper._has_captcha(page, **kwargs)
+        finally:
+            page.close()
+
+    def test_element_nobody_can_see_is_not_a_captcha(self):
+        cases = {
+            "empty container": '<div id="captcha-container"></div>',
+            "display none": self.HIDDEN,
+            "visibility hidden": '<div class="captcha_verify_container" style="visibility:hidden">x</div>',
+            "hidden parent": f'<div style="display:none">{self.PUZZLE}</div>',
+            "hidden child": '<div id="captcha-container"><div style="display:none">x</div></div>',
+            "style sheet": '<style class="captcha-style">p {}</style>',
+            "class on the page itself": '<p>videos</p><script>document.documentElement.className = '
+                                        'document.body.className = "captcha-disable-scroll"</script>',
+        }
+        for name, html in cases.items():
+            with self.subTest(name):
+                self.assertFalse(self._seen(html))
+                self.assertTrue(self._seen(html, unsure=True))   # still a reason not to delete anything
+        self.assertFalse(self._seen("<p>captcha</p>", unsure=True))
+
+    def test_captcha_on_screen_is_seen(self):
+        cases = {
+            "puzzle": self.PUZZLE,
+            "still loading": '<div class="TUXModal captcha-verify-container" style="width:380px;height:310px"></div>',
+            "container without a size": '<div id="captcha-container" style="height:0">'
+                                        '<div style="position:fixed;top:0;width:300px;height:300px">x</div></div>',
+            "class on the page itself": f'{self.PUZZLE}<script>document.body.className = "captcha-disable-scroll"</script>',
+        }
+        for name, html in cases.items():
+            with self.subTest(name):
+                self.assertTrue(self._seen(html))
+
+    def _scan(self, name, html, lists, setup=None, solve=None):
+        """Scan @demo; `html(load)` is the page for the n-th load, `lists` the list pages by cursor.
+
+        Returns the db, the outcome and how often the window was shown; showing it runs the script `solve`.
+        """
+        import pacing
+        from scraper import normalize_job
+
+        db = _fresh_db(name)
+        db.add_channels(["demo"])
+        if setup:
+            setup(db)
+        scraper = _make_scraper()
+        scraper.RETRY_DELAYS = (0, 0)
+        scraper.CAPTCHA_WAIT_STEPS = 2
+        scraper.pacer = pacing.Pacer(pace=lambda: "off")
+        shown, loads = [], []
+
+        def serve(route):
+            url = route.request.url
+            if "item_list" in url:
+                route.fulfill(json=lists[int(url.rsplit("=", 1)[1])])
+            else:
+                loads.append(url)
+                route.fulfill(content_type="text/html", body=html(len(loads)))
+
+        def window_to(page, onscreen):
+            if onscreen:
+                shown.append(page)
+                if solve:
+                    page.evaluate(solve)
+            return True
+
+        self.ctx.route("**/*", serve)
+        self.addCleanup(self.ctx.unroute_all)
+        scraper._browser = lambda: self.ctx
+        scraper._window_to = window_to
+        with mock.patch("scraper._notify_tray_text"):
+            outcome = scraper._execute("demo", normalize_job({"mode": "scan"}))
+        return db, outcome, len(shown)
+
+    LISTS = [_list_page(3, more=True), _list_page(2, more=True), _list_page(1)]
+    # The next list page every 700 ms, so the scan has to scroll for the rest.
+    LOAD = "let n = 0; const next = () => n < 3 && fetch('/api/post/item_list?cursor=' + n++); next(); setInterval(next, 700);"
+    HIDE = "() => { document.querySelector('.captcha-verify-container').style.display = 'none' }"
+
+    def test_hidden_element_does_not_disturb_a_scan(self):
+        import pacing
+
+        late = f"addEventListener('scroll', () => document.body.insertAdjacentHTML('beforeend', `{self.HIDDEN}`), {{once: true}});"
+        for name, html in (("from-start", _channel_html(3, self.LOAD, self.HIDDEN)), ("late", _channel_html(3, self.LOAD + late))):
+            with self.subTest(name):
+                db, outcome, shown = self._scan(f"captcha-hidden-{name}", lambda _: html, self.LISTS)
+                self.assertEqual(shown, 0)
+                self.assertEqual(outcome, pacing.OK)
+                self.assertEqual(len(db.list_videos("demo")), 3)
+
+    def test_scan_goes_on_when_the_solved_captcha_stays_hidden_in_the_page(self):
+        import pacing
+
+        late = f"addEventListener('scroll', () => document.body.insertAdjacentHTML('beforeend', `{self.PUZZLE}`), {{once: true}});"
+        before = {1: _channel_html(3, "fetch('/api/post/item_list?cursor=3')", self.PUZZLE),
+                  2: _channel_html(3, self.LOAD, self.HIDDEN)}
+        for name, html in (("scrolling", lambda _: _channel_html(3, self.LOAD + late)), ("before-the-list", before.get)):
+            with self.subTest(name):
+                db, outcome, shown = self._scan(f"captcha-solved-{name}", html, [*self.LISTS, _list_page()], solve=self.HIDE)
+                self.assertEqual(shown, 1)
+                self.assertEqual(outcome, pacing.OK)
+                self.assertEqual(len(db.list_videos("demo")), 3)
+
+    def test_hidden_element_keeps_the_videos_of_a_channel_that_looks_empty(self):
+        def stored(db):
+            db.finish_scan("demo", [{"id": "9", "description": "", "create_time": 1, "duration": 1, "cover": "", "play": 7,
+                                     "digg": 0, "comment": 0, "share": 0, "collect": 0, "music": "", "is_ad": 0}], full=True)
+
+        for name, body, left in (("hidden", self.HIDDEN, 1), ("none", "", 0)):
+            with self.subTest(name):
+                html = _channel_html(0, "fetch('/api/post/item_list?cursor=0')", body)
+                db, _, shown = self._scan(f"captcha-empty-{name}", lambda _: html, [_list_page()], setup=stored)
+                self.assertEqual(shown, 0)
+                self.assertEqual(len(db.list_videos("demo")), left)
 
 
 if __name__ == "__main__":
