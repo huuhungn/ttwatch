@@ -1148,6 +1148,8 @@ class ScrapeTest(unittest.TestCase):
         no_id = _Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": False, "itemList": [{"desc": ""}]})
         cases = {   # name: (videoCount as sent, list pages, are the stored videos deleted)
             "zero": (',"videoCount":0', [_item_list()], True),
+            "zero-without-item-list": (   # what TikTok really sends for a channel with no videos
+                ',"videoCount":0', [_Response("https://www.tiktok.com/api/post/item_list?cursor=0", {"hasMore": False, "statusCode": 0})], True),
             "zero-as-text": (',"videoCount":"0"', [_item_list()], True),
             "missing": ("", [_item_list()], False),
             "null": (',"videoCount":null', [_item_list()], False),
@@ -1173,6 +1175,7 @@ class ScrapeTest(unittest.TestCase):
         page.html = '<div id="captcha-container"></div>'
         db, _ = _scrape("zero-captcha", page, {"mode": "scan"}, seed)
         self.assertEqual([v["id"] for v in db.list_videos("demo")], ["old"])
+        self.assertEqual(db.get_channel("demo")["status"], "error")   # and the user hears about the captcha
 
         # A quick update or a filtered scan never deletes, whatever the count says.
         for job in ({"mode": "quick"}, {"mode": "scan", "limit": 5}):

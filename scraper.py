@@ -623,7 +623,7 @@ class Scraper:
                 collect()
                 if items or (responses and not has_more):
                     break
-            if not items and video_count and self._has_captcha(page):
+            if not items and self._has_captcha(page):
                 if self._wait_captcha_solved(page, key):
                     raise CaptchaSolved()
                 db.set_status(key, "error", CAPTCHA_UNSOLVED)
