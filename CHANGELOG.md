@@ -5,6 +5,7 @@
 ### Fixed
 - A TikTok page that stops responding while it is scanned no longer holds the scan queue until the tool is restarted. After 2 to 2.5 minutes without progress the tool closes its own browser and tries the channel again in a new one, at most three times in all; then the channel shows an error and the queue goes on.
 - A captcha element that TikTok leaves hidden in the page is no longer taken for a captcha to solve. Before, it brought up the browser window with nothing to solve, slowed the queue down, and after a solved captcha could end the scan with "not solved". A full scan still deletes no videos on account of an empty list while such an element is there.
+- A scan that reads no video of a channel that has some, usually because TikTok holds the tool back, records the new follower and like counts but no longer the old view total as if it were new. The view growth shows `–` for that scan and afterwards counts from the last scan that read the views; before, it showed 0 and the next scan got the growth of both. Points recorded by earlier versions stay as they are.
 
 ## 0.6.1 — 2026-12-26
 

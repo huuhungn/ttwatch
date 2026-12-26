@@ -78,6 +78,7 @@ def _delta_at(rows, cutoff, field):
     The baseline is the last snapshot at or before cutoff; if the channel is newer than the
     window, the earliest snapshot in the window is used (partial=True). Needs at least two snapshots.
     """
+    rows = [r for r in rows if r[field] is not None]
     if len(rows) < 2:
         return None
     latest = rows[-1]
@@ -90,7 +91,7 @@ def _delta_at(rows, cutoff, field):
     partial = False
     if base is None:
         base, partial = rows[0], True
-    if base is latest or base[field] is None or latest[field] is None:
+    if base is latest:
         return None
     delta = latest[field] - base[field]
     return {"delta": delta, "since": base["ts"], "partial": partial, "value": latest[field],
@@ -112,7 +113,9 @@ def overview(now=None, stale_days=3, top=10):
             snaps.setdefault(r["username"], []).append(dict(r))
         # Baseline just before the 30-day window, so channels with a long history still get a 30-day delta.
         for r in c.execute(
-            """SELECT s.username, s.ts, s.followers, s.likes, s.total_views
+            """SELECT s.username, s.ts, s.followers, s.likes,
+                      (SELECT total_views FROM snapshots y WHERE y.username = s.username AND y.ts <= s.ts
+                       AND y.total_views IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 1) AS total_views
                FROM channels ch CROSS JOIN snapshots s
                WHERE s.id = (SELECT id FROM snapshots x WHERE x.username = ch.username AND x.ts < ?
                              ORDER BY ts DESC, id DESC LIMIT 1)""",
@@ -159,7 +162,10 @@ def overview(now=None, stale_days=3, top=10):
     last_value = {}
     per_day = {}
     for user, rows in snaps.items():
+        views = None
         for r in rows:
+            views = views if r["total_views"] is None else r["total_views"]
+            r = {**r, "total_views": views}   # an unknown total is carried forward too, or the sum would drop
             per_day.setdefault(min(_day_end(r["ts"]), now), {})[user] = r   # today is not over yet
     for d in sorted(per_day):
         for user, r in per_day[d].items():

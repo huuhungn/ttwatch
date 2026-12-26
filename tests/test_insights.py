@@ -549,5 +549,90 @@ class TimeZoneTest(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stdout[-3000:])
 
 
+class UnknownViewsTest(unittest.TestCase):
+    """TikTok lists no video at all, e.g. because it holds the tool back: the views are then unknown, not unchanged."""
+
+    def _scan(self, db, followers, play=None, video_count=10, key="demo"):
+        """One scan; play=None is a list TikTok sent back empty. Returns the row of the channel table."""
+        videos = [] if play is None else [_video(f"{key}{i}", play=play) for i in range(10)]
+        db.save_channel_info(key, {"followers": followers, "video_count": video_count})
+        db.finish_scan(key, videos, full=play is not None or video_count == 0)
+        return next(c for c in db.list_channels() if c["username"] == key)
+
+    def test_blocked_scan_records_followers_but_no_views(self):
+        import insights
+
+        db = _fresh_db("views-blocked")
+        db.add_channels(["demo"])
+        self._scan(db, 1000, play=100)
+        row = self._scan(db, 1100)
+        point = insights.history("demo")[-1]
+        self.assertEqual((point["followers"], point["total_views"]), (1100, None))
+        self.assertEqual((row["d_followers"], row["d_views"]), (100, None))
+        self.assertEqual(row["total_views"], 1000)   # the stored videos still add up
+
+    def test_growth_after_a_blocked_scan_counts_from_the_last_known_views(self):
+        db = _fresh_db("views-resumed")
+        db.add_channels(["demo"])
+        self._scan(db, 1000, play=100)
+        self._scan(db, 1100)
+        self._scan(db, 1150)
+        row = self._scan(db, 1200, play=300)
+        self.assertEqual((row["d_followers"], row["d_views"]), (50, 2000))
+
+    def test_new_channel_blocked_at_first_does_not_jump_later(self):
+        import insights
+
+        db = _fresh_db("views-new")
+        db.add_channels(["demo"])
+        self.assertIsNone(self._scan(db, 1000)["d_views"])
+        self.assertIsNone(self._scan(db, 1000, play=100)["d_views"])
+        self.assertEqual([p["total_views"] for p in insights.history("demo")], [None, 1000])
+        self.assertEqual(self._scan(db, 1000, play=101)["d_views"], 10)
+
+    def test_channel_that_really_has_no_videos_left_has_zero_views(self):
+        import insights
+
+        db = _fresh_db("views-emptied")
+        db.add_channels(["demo"])
+        self._scan(db, 1000, play=100)
+        row = self._scan(db, 1000, video_count=0)
+        self.assertEqual(insights.history("demo")[-1]["total_views"], 0)
+        self.assertEqual(row["d_views"], -1000)
+
+    def test_overview_carries_known_views_over_blocked_scans(self):
+        import insights
+
+        db = _fresh_db("views-overview")
+        db.add_channels(["demo", "old", "other"])
+        for days, views in ((40, 100), (20, 400), (5, 900), (3, None), (2, 1000), (0, None)):
+            _snap(db, "demo", NOW - days * DAY - 60, 10, views=views)
+        # Known, then unknown, both before the 31 days the overview reads: the known one is the baseline.
+        for days, views in ((50, 100), (40, None), (1, 150)):
+            _snap(db, "old", NOW - days * DAY - 60, 10, views=views)
+        _snap(db, "other", NOW - 5 * DAY - 60, 10, views=5)   # keeps every day's sum apart from demo's
+        out = insights.overview(now=NOW)
+        gains = {w: {g["username"]: (g["delta"], g["value"]) for g in out["gainers"][w]["views"]} for w in ("d1", "d7", "d30")}
+        self.assertEqual(gains["d30"], {"demo": (900, 1000), "old": (50, 150)})
+        self.assertEqual(gains["d7"], {"demo": (600, 1000), "old": (50, 150)})
+        self.assertNotIn("demo", gains["d1"])   # nothing was read within the last day
+        sums = [p["total_views"] for p in out["series"]]
+        self.assertEqual(sums, sorted(sums))   # no dip on the days without an answer
+        self.assertEqual(sums[-1], 1000 + 150 + 5)
+
+    def test_csv_leaves_the_views_empty_and_the_follower_alert_comes_once(self):
+        import insights
+
+        client, db = _client("views-csv")
+        db.add_channels(["demo"])
+        made = []
+        for followers, play in ((1000, 100), (1200, None), (1200, None)):
+            self._scan(db, followers, play)
+            made.append([a["kind"] for a in insights.check_alerts("demo")])
+        self.assertEqual(made, [[], ["followers"], []])
+        rows = list(csv.reader(io.StringIO(client.get("/api/export/history/demo.csv").content.decode("utf-8-sig"))))
+        self.assertEqual([r[4] for r in rows[1:]], ["1000", "", ""])
+
+
 if __name__ == "__main__":
     unittest.main()
