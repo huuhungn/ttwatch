@@ -1556,6 +1556,7 @@ class StuckScanTest(unittest.TestCase):
             kill.side_effect = [None, OSError]
             scraper._free_stuck_scan()
             self.assertFalse(scraper.status()["current"]["stalled"])
+            self.assertEqual(scraper._freed_at, scraper.current["beat"])
             scraper._free_stuck_scan()   # the retry gets its own full wait
             self.assertEqual((find.call_count, kill.call_count), (3, 4))
 
@@ -1730,6 +1731,14 @@ class RetryTest(unittest.TestCase):
             self.assertEqual(len(calls), 1, name)
             self.assertEqual(channel["status"], "error", name)
             self.assertNotIn("đã thử", channel["message"], name)
+
+    def test_profile_still_held_by_the_browser_the_tool_ended_is_retried(self):
+        import scraper as mod
+
+        for ago, tries in ((20, 2), (mod.STALL_AFTER + 1, 1)):
+            with self.subTest(ago=ago), mock.patch.object(mod.Scraper, "_freed_at", time.monotonic() - ago):
+                calls, _ = self._run_one(f"freed-{ago}", [mod.ProfileBusyError("Hồ sơ trình duyệt đang bị giữ")])
+                self.assertEqual(len(calls), tries)
 
 
 class InstanceLockTest(unittest.TestCase):
