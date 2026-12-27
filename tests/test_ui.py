@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_core import ROOT, _fresh_db, _make_scraper
+from test_core import DATA, ROOT, _fresh_db, _make_scraper
 
 SHOTS = ROOT / "docs" / "screens"
 NOW = int(time.time())
@@ -724,7 +724,7 @@ class StuckPageTest(unittest.TestCase):
         scraper = _make_scraper()
         scraper.RETRY_DELAYS = (0, 0)
         scraper.current = {"username": "demo", "videos": 0, "started": time.time(), "beat": time.monotonic()}
-        profile = Path(tempfile.mkdtemp(prefix="stuck-profile-"))
+        profile = Path(tempfile.mkdtemp(prefix="stuck-profile-", dir=DATA))
         opened = []
 
         def serve(route):

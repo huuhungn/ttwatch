@@ -1573,6 +1573,7 @@ class StuckScanTest(unittest.TestCase):
     def test_slow_browser_start_is_tried_again(self):
         import scraper as mod
 
+        _fresh_db("slow-start")
         for error, transient in (("Timeout 90000ms exceeded.", True), ("Chromium distribution 'msedge' is not found", False)):
             with self.subTest(error), mock.patch.object(mod, "sync_playwright") as play, mock.patch("builtins.print"):
                 play.return_value.start.return_value.chromium.launch_persistent_context.side_effect = RuntimeError(error)
@@ -1594,11 +1595,42 @@ class StuckScanTest(unittest.TestCase):
                     clock[0] += slept
 
                 with mock.patch("time.sleep", sleep), mock.patch("time.monotonic", lambda: clock[0]), \
-                        mock.patch.object(scraper, "_free_stuck_scan") as free, mock.patch.object(scraper, "_save_errors", side_effect=Stop), \
+                        mock.patch.object(scraper, "_free_stuck_scan") as free, \
+                        mock.patch.object(scraper, "_beat") as beat, mock.patch.object(scraper, "_save_errors", side_effect=Stop), \
                         mock.patch("traceback.print_exc"):
                     with self.assertRaises(Stop):
                         scraper._auto_refresh_loop()
-                self.assertEqual(free.call_count, checks)
+                self.assertEqual((free.call_count, beat.call_count), (checks, 1 - checks))
+
+    def test_a_page_that_answers_slowly_is_not_taken_for_stuck(self):
+        import scraper as mod
+
+        clock = [1000.0]
+
+        class SlowPage(_Page):
+            def goto(self, url, **kwargs):
+                clock[0] += 60   # the longest a page may take to open
+                raise RuntimeError("Timeout 60000ms exceeded.")
+
+            def evaluate(self, script):
+                clock[0] += 5
+                return None
+
+        class SlowScanPage(SlowPage):
+            def goto(self, url, **kwargs):
+                clock[0] += 60
+
+        for name, page, run in (("scan", SlowScanPage([]), lambda s: s._scrape("demo", mod.normalize_job({"mode": "scan"}))),
+                                ("videos", SlowPage([]), lambda s: s._update_videos("demo", ["1", "2"]))):
+            with self.subTest(name), mock.patch("time.monotonic", lambda: clock[0]):
+                _fresh_db(f"slow-{name}").add_channels(["demo"])
+                scraper, beats = _make_scraper(), [clock[0]]
+                scraper._browser = lambda page=page: _Context(page)
+                with mock.patch.object(scraper, "_beat", lambda step=None, beats=beats: beats.append(clock[0])):
+                    run(scraper)
+                silent = max(b - a for a, b in zip(beats, [*beats[1:], clock[0]]))
+                self.assertGreater(len(beats), 20)
+                self.assertLess(silent, mod.STALL_AFTER)
 
     @unittest.skipUnless(sys.platform == "win32", "the tool ends its browser through PowerShell")
     def test_only_a_browser_with_the_tool_profile_is_found(self):
@@ -1606,20 +1638,21 @@ class StuckScanTest(unittest.TestCase):
 
         import scraper as mod
 
-        folder = Path(tempfile.mkdtemp(prefix="kill-"))
+        folder = Path(tempfile.mkdtemp(prefix="kill-", dir=DATA))
         profile = folder / "hồ sơ (1)" / "browser_data"
         chrome = folder / "chrome.exe"   # any program will do: it is told from others by its name and command line
         shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", chrome)
         ping = Path(os.environ["SystemRoot"]) / "System32" / "ping.exe"
 
-        def start(program, path):
+        def start(program, path, switch="--user-data-dir="):
             # ping refuses a path after the address, so the path goes in as the (ignored) program name.
             return subprocess.Popen(f'"{program}" -n 1000 127.0.0.1', executable=str(program)) if path is None else \
-                subprocess.Popen(f'"--user-data-dir={path}" -n 1000 127.0.0.1', executable=str(program))
+                subprocess.Popen(f'"{switch}{path}" -n 1000 127.0.0.1', executable=str(program))
 
         runs = {"own": start(chrome, profile), "sibling": start(chrome, f"{profile}2"),
                 "copy": start(chrome, f"{profile} - Copy"), "more switches": start(chrome, f"{profile} --no-first-run"),
-                "inside": start(chrome, profile / "x"), "none": start(chrome, None), "other program": start(ping, profile)}
+                "inside": start(chrome, profile / "x"), "none": start(chrome, None), "other program": start(ping, profile),
+                "looking at the folder": start(chrome, profile, switch="")}
         try:
             with mock.patch.object(mod, "PROFILE_DIR", profile):
                 found = mod._own_browsers()

@@ -110,7 +110,7 @@ def _own_browsers():
     if sys.platform != "win32":
         return []
     # The path must end where the profile's does: another folder's name may start the same ("browser_data - Copy").
-    script = ("$own = [regex]::Escape($env:TTWATCH_PROFILE) + '[\\\\/]?(\"|\\s+--|\\s*$)'; "
+    script = ("$own = '--user-data-dir=\"?' + [regex]::Escape($env:TTWATCH_PROFILE) + '[\\\\/]?(\"|\\s+--|\\s*$)'; "
               "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' or Name='chrome.exe' or Name='chrome-headless-shell.exe'\" | "
               "Where-Object { $_.CommandLine -match $own } | ForEach-Object { $_.ProcessId }")
     env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}   # PowerShell 7's modules break Windows PowerShell
@@ -766,6 +766,7 @@ class Scraper:
                 except Exception:
                     pass
                 for _ in range(24):
+                    self._beat()
                     try:
                         raw = page.evaluate(
                             "() => document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')?.textContent")
