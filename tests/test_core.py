@@ -704,11 +704,12 @@ class QueueTest(unittest.TestCase):
     def test_status_tells_a_slow_scan_from_a_stuck_one(self):
         s = self.scraper
         now = time.time()
-        s.current = {"username": "demo", "label": "x", "videos": 0, "total": 0, "started": now - 300, "beat": now - 5}
+        s.current = {"username": "demo", "label": "x", "videos": 0, "total": 0, "started": now - 300,
+                     "beat": time.monotonic() - 5}
         current = s.status()["current"]
         self.assertFalse(current["stalled"])
         self.assertGreaterEqual(current["elapsed"], 300)
-        s.current["beat"] = now - 200
+        s.current["beat"] = time.monotonic() - 200
         current = s.status()["current"]
         self.assertTrue(current["stalled"])
         self.assertGreaterEqual(current["idle"], 200)
@@ -1533,6 +1534,157 @@ class ManualCaptchaTest(unittest.TestCase):
         self.assertEqual(ch["status"], "done", ch["message"])
         self.assertEqual(page.moves, [True, False])
         self.assertEqual([v["id"] for v in db.list_videos("demo")], ["9"])
+
+
+class StuckScanTest(unittest.TestCase):
+    def test_only_a_job_without_a_sign_of_life_loses_its_browser(self):
+        import scraper as mod
+
+        scraper = _make_scraper()
+        with mock.patch.object(mod, "_own_browsers", return_value=[]) as find, mock.patch("os.kill") as kill:
+            scraper._free_stuck_scan()   # nothing is running
+            scraper.current = {"username": "demo", "started": time.time(), "beat": time.monotonic() - mod.STALL_AFTER + 5}
+            scraper._free_stuck_scan()
+            find.assert_not_called()
+            stale = scraper.current["beat"] = time.monotonic() - mod.STALL_AFTER - 1
+            scraper._free_stuck_scan()
+            self.assertTrue(scraper.status()["current"]["stalled"])   # no browser found: keep warning, try again
+            find.return_value = [11, 12]
+            kill.side_effect = OSError
+            scraper._free_stuck_scan()
+            self.assertTrue(scraper.status()["current"]["stalled"])   # none could be ended
+            kill.side_effect = [None, OSError]
+            scraper._free_stuck_scan()
+            self.assertFalse(scraper.status()["current"]["stalled"])
+            scraper._free_stuck_scan()   # the retry gets its own full wait
+            self.assertEqual((find.call_count, kill.call_count), (3, 4))
+
+            # While the processes are listed the scan goes on by itself, or the next one starts.
+            other = {"username": "other", "started": time.time(), "beat": stale}
+            for name, change in (("went on", scraper._beat), ("next job", lambda: setattr(scraper, "current", other)),
+                                 ("finished", lambda: setattr(scraper, "current", None))):
+                with self.subTest(name):
+                    scraper.current = {"username": "demo", "started": time.time(), "beat": stale}
+                    kill.reset_mock(side_effect=True)
+                    find.side_effect = lambda: change() or [11]
+                    scraper._free_stuck_scan()
+                    kill.assert_not_called()
+
+    def test_slow_browser_start_is_tried_again(self):
+        import scraper as mod
+
+        _fresh_db("slow-start")
+        for error, transient in (("Timeout 90000ms exceeded.", True), ("Chromium distribution 'msedge' is not found", False)):
+            with self.subTest(error), mock.patch.object(mod, "sync_playwright") as play, mock.patch("builtins.print"):
+                play.return_value.start.return_value.chromium.launch_persistent_context.side_effect = RuntimeError(error)
+                with self.assertRaises(RuntimeError) as raised:
+                    _make_scraper()._browser()
+                self.assertEqual(mod._is_transient(raised.exception), transient)
+
+    def test_waking_from_sleep_does_not_count_as_stuck(self):
+        class Stop(Exception):
+            pass
+
+        for slept, checks in ((30, 1), (3600, 0)):
+            with self.subTest(slept=slept):
+                scraper, clock = _make_scraper(), [1000.0]
+
+                def sleep(seconds):
+                    if clock[0] > 1000:
+                        raise Stop
+                    clock[0] += slept
+
+                with mock.patch("time.sleep", sleep), mock.patch("time.monotonic", lambda: clock[0]), \
+                        mock.patch.object(scraper, "_free_stuck_scan") as free, \
+                        mock.patch.object(scraper, "_beat") as beat, mock.patch.object(scraper, "_save_errors", side_effect=Stop), \
+                        mock.patch("traceback.print_exc"):
+                    with self.assertRaises(Stop):
+                        scraper._auto_refresh_loop()
+                self.assertEqual((free.call_count, beat.call_count), (checks, 1 - checks))
+
+    def test_a_page_that_answers_slowly_is_not_taken_for_stuck(self):
+        import scraper as mod
+
+        clock = [1000.0]
+
+        class SlowPage(_Page):
+            def goto(self, url, **kwargs):
+                clock[0] += 60   # the longest a page may take to open
+                raise RuntimeError("Timeout 60000ms exceeded.")
+
+            def evaluate(self, script):
+                clock[0] += 5
+                return None
+
+        class SlowScanPage(SlowPage):
+            def goto(self, url, **kwargs):
+                clock[0] += 60
+
+        for name, page, run in (("scan", SlowScanPage([]), lambda s: s._scrape("demo", mod.normalize_job({"mode": "scan"}))),
+                                ("videos", SlowPage([]), lambda s: s._update_videos("demo", ["1", "2"]))):
+            with self.subTest(name), mock.patch("time.monotonic", lambda: clock[0]):
+                _fresh_db(f"slow-{name}").add_channels(["demo"])
+                scraper, beats = _make_scraper(), [clock[0]]
+                scraper._browser = lambda page=page: _Context(page)
+                with mock.patch.object(scraper, "_beat", lambda step=None, beats=beats: beats.append(clock[0])):
+                    run(scraper)
+                silent = max(b - a for a, b in zip(beats, [*beats[1:], clock[0]]))
+                self.assertGreater(len(beats), 20)
+                self.assertLess(silent, mod.STALL_AFTER)
+
+    @unittest.skipUnless(sys.platform == "win32", "the tool ends its browser through PowerShell")
+    def test_only_a_browser_with_the_tool_profile_is_found(self):
+        import subprocess
+
+        import scraper as mod
+
+        folder = Path(tempfile.mkdtemp(prefix="kill-", dir=DATA))
+        profile = folder / "hồ sơ (1)" / "browser_data"
+        chrome = folder / "chrome.exe"   # any program will do: it is told from others by its name and command line
+        shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", chrome)
+        ping = Path(os.environ["SystemRoot"]) / "System32" / "ping.exe"
+
+        def start(program, path, switch="--user-data-dir="):
+            # ping refuses a path after the address, so the path goes in as the (ignored) program name.
+            return subprocess.Popen(f'"{program}" -n 1000 127.0.0.1', executable=str(program)) if path is None else \
+                subprocess.Popen(f'"{switch}{path}" -n 1000 127.0.0.1', executable=str(program))
+
+        runs = {"own": start(chrome, profile), "sibling": start(chrome, f"{profile}2"),
+                "copy": start(chrome, f"{profile} - Copy"), "more switches": start(chrome, f"{profile} --no-first-run"),
+                "inside": start(chrome, profile / "x"), "none": start(chrome, None), "other program": start(ping, profile),
+                "looking at the folder": start(chrome, profile, switch="")}
+        try:
+            with mock.patch.object(mod, "PROFILE_DIR", profile):
+                found = mod._own_browsers()
+            self.assertTrue(all(p.poll() is None for p in runs.values()))
+            self.assertEqual({n for n, p in runs.items() if p.pid in found}, {"own", "more switches"})
+            self.assertEqual(len(found), 2)
+        finally:
+            for p in runs.values():
+                p.kill()
+                p.wait()
+
+    def test_captcha_check_does_not_hide_that_the_browser_is_gone(self):
+        from scraper import Scraper
+
+        class Gone:
+            def __init__(self, text):
+                self.text = text
+
+            def locator(self, selector):
+                raise RuntimeError(self.text)
+
+        closed = Gone("Locator.count: Target page, context or browser has been closed")
+        with self.assertRaises(RuntimeError):
+            Scraper._has_captcha(closed)
+        self.assertTrue(Scraper._has_captcha(closed, unsure=True))
+        self.assertFalse(Scraper._has_captcha(Gone("Execution context was destroyed")))
+
+    def test_a_browser_ended_by_the_tool_is_a_transient_error(self):
+        from scraper import _is_transient
+
+        for text in ("Page.evaluate: Target crashed", "Mouse.wheel: Target page, context or browser has been closed"):
+            self.assertTrue(_is_transient(RuntimeError(text)), text)
 
 
 class RetryTest(unittest.TestCase):

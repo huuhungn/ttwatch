@@ -237,6 +237,8 @@ def finish_scan(key, videos, full):
             ch = c.execute("SELECT followers, likes, video_count FROM channels WHERE username=?", (name,)).fetchone()
             total = c.execute("SELECT COALESCE(SUM(play),0) t FROM videos WHERE username=?", (name,)).fetchone()["t"]
             if ch:
+                if name == key and not videos and ch["video_count"] != 0:
+                    total = None   # no video was read, so the stored views are old ones
                 c.execute("INSERT INTO snapshots(username, ts, followers, likes, video_count, total_views) VALUES(?,?,?,?,?,?)",
                           (name, now, ch["followers"], ch["likes"], ch["video_count"], total))
 
@@ -261,6 +263,13 @@ def list_channels():
                                              ORDER BY ts DESC, id DESC LIMIT 2)
                               ORDER BY s.username, s.ts DESC, s.id DESC"""):
             snaps.setdefault(r["username"], []).append(dict(r))
+        known = {}   # the last two view totals that were read; a scan TikTok answered with nothing has none
+        for r in c.execute("""SELECT s.username, s.total_views
+                              FROM channels ch CROSS JOIN snapshots s
+                              WHERE s.id IN (SELECT id FROM snapshots s2 WHERE s2.username = ch.username
+                                             AND s2.total_views IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 2)
+                              ORDER BY s.username, s.ts DESC, s.id DESC"""):
+            known.setdefault(r["username"], []).append(r["total_views"])
     for ch in rows:
         a = agg.get(ch["username"], {})
         ch["scanned"] = a.get("scanned") or 0
@@ -278,7 +287,8 @@ def list_channels():
             cur, prev = s[0], s[1]
             ch["d_followers"] = (cur["followers"] or 0) - (prev["followers"] or 0)
             ch["d_likes"] = (cur["likes"] or 0) - (prev["likes"] or 0)
-            ch["d_views"] = (cur["total_views"] or 0) - (prev["total_views"] or 0)
+            views = known.get(ch["username"], [])
+            ch["d_views"] = views[0] - views[1] if cur["total_views"] is not None and len(views) == 2 else None
             ch["prev_ts"] = prev["ts"]
         else:
             ch["d_followers"] = ch["d_likes"] = ch["d_views"] = ch["prev_ts"] = None

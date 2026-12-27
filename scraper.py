@@ -4,9 +4,12 @@ TikTok blocks headless mode when loading the video list, so the browser always r
 the "hidden" mode just moves the window off screen.
 """
 import json
+import os
 import queue
 import re
+import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +22,7 @@ from playwright.sync_api import sync_playwright
 import db
 import insights
 import pacing
+import updater
 from paths import APP_NAME, PROFILE_DIR
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{2,24}$")
@@ -37,17 +41,24 @@ WRAP_CLOSE = ")]}>\"'\u201d\u2019\u00bb"
 TRAILING_PUNCT = "!?:\u2026"
 CAPTCHA_UNSOLVED = ("Bị captcha – chưa giải được. Quét lại để tool hiện cửa sổ trình duyệt cho bạn giải "
                     "(hoặc bật 'Hiện cửa sổ trình duyệt' trong Cài đặt)")
+CAPTCHA_ANY = "#captcha-container, .captcha_verify_container, [class*='captcha']"
+# What the user can see of it. TikTok marks <body> with a captcha class too, and a container without a size can hold a
+# puzzle that has one, so the page itself does not count and the contents do.
+_CAPTCHA_BOX = f":is({CAPTCHA_ANY}):not(html, body)"
+CAPTCHA_VISIBLE = f"{_CAPTCHA_BOX}, {_CAPTCHA_BOX} * >> visible=true"
 # Transient errors (slow network, TikTok navigating away, browser closed) are retried after
 # the delays in Scraper.RETRY_DELAYS; permanent errors are reported immediately.
+BROWSER_GONE = ("target page, context or browser has been closed", "target crashed")
 TRANSIENT_MARKERS = (
     "timeout",
     "timed out",
     "execution context was destroyed",
     "net::err_",
-    "target page, context or browser has been closed",
+    *BROWSER_GONE,
 )
-# No sign of life from the running job for this long (seconds) and the page warns that the scan may be stuck.
-# Every wait inside a job is shorter (page load 60 s, captcha steps 2 s, retry pauses 15 s) or reports in as it goes.
+# No sign of life from the running job for this long (seconds) and the page warns that the scan may be stuck;
+# soon after, _free_stuck_scan closes the browser.
+# Every wait inside a job is shorter (browser start 90 s, page load 60 s, captcha steps 2 s, retry pauses 15 s) or reports in as it goes.
 STALL_AFTER = 120
 
 
@@ -92,6 +103,25 @@ def _is_transient(exc):
         return False
     text = f"{type(exc).__name__}: {exc}".lower()
     return any(marker in text for marker in TRANSIENT_MARKERS)
+
+
+def _own_browsers():
+    """Process ids of the browser that uses the tool's own profile, and of no other."""
+    if sys.platform != "win32":
+        return []
+    # The path must end where the profile's does: another folder's name may start the same ("browser_data - Copy").
+    script = ("$own = '--user-data-dir=\"?' + [regex]::Escape($env:TTWATCH_PROFILE) + '[\\\\/]?(\"|\\s+--|\\s*$)'; "
+              "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' or Name='chrome.exe' or Name='chrome-headless-shell.exe'\" | "
+              "Where-Object { $_.CommandLine -match $own } | ForEach-Object { $_.ProcessId }")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}   # PowerShell 7's modules break Windows PowerShell
+    # On an overloaded PC the list of processes alone has taken most of a minute.
+    done = subprocess.run([updater._powershell() or "powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                          timeout=180, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                          env={**env, "TTWATCH_PROFILE": str(PROFILE_DIR)}, creationflags=subprocess.CREATE_NO_WINDOW)
+    pids = [int(line) for line in done.stdout.split()]
+    if not pids:
+        print(f"Không tìm thấy trình duyệt của tool để đóng. {done.stderr.strip()}")
+    return pids
 
 
 def _evaluate_after_navigation(page, script):
@@ -230,7 +260,8 @@ class Scraper:
             now = time.time()
             current = dict(self.current) if self.current else None
             if current:
-                idle = now - current.get("beat", current["started"])
+                mono = time.monotonic()
+                idle = mono - current.get("beat", mono)
                 current.update(elapsed=int(now - current["started"]), idle=int(idle), stalled=idle > STALL_AFTER)
             batch = None
             if self.batch:
@@ -251,9 +282,33 @@ class Scraper:
         """Report progress on the running job, so the page can tell a slow scan from a stuck one."""
         with self.lock:
             if self.current:
-                self.current["beat"] = time.time()
+                self.current["beat"] = time.monotonic()   # not the clock, which can be set
                 if step:
                     self.current["step"] = step
+
+    def _free_stuck_scan(self):
+        """End the browser of a job that has stopped reporting in.
+
+        Playwright's evaluate, count and mouse calls have no timeout: on a page that is busy, or leaving for one that
+        never loads, they wait forever, and the queue with them. Without its browser the call fails with a transient
+        error, so the job is tried again in a new one.
+        """
+        with self.lock:
+            job = self.current
+            beat = job and job["beat"]
+            if not job or time.monotonic() - beat <= STALL_AFTER:
+                return
+        print("Trang TikTok không phản hồi, đóng trình duyệt của tool để thử lại.")
+        pids = _own_browsers()
+        with self.lock:
+            if self.current is not job or job["beat"] != beat:
+                return   # it went on by itself while the processes were listed
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                    job["beat"] = time.monotonic()   # the retry gets its own full wait; if nothing ends, the page keeps warning
+                except OSError:
+                    pass   # already gone
 
     def _batch_job_done(self, failed):
         """Count a finished job (failed None: skipped, e.g. the channel was deleted); keep a summary when the queue drains."""
@@ -320,7 +375,7 @@ class Scraper:
                     with self.lock:
                         now = time.time()
                         self.current = {"username": key, "label": describe_job(job), "videos": 0,
-                                        "total": len(job.get("ids", [])), "started": now, "beat": now,
+                                        "total": len(job.get("ids", [])), "started": now, "beat": time.monotonic(),
                                         "step": "Đang mở trình duyệt"}
                     db.set_status(key, "running")
                     outcome = self._execute(key, job)
@@ -422,8 +477,13 @@ class Scraper:
         last = time.time()
         backup_check = time.monotonic() + 3600   # start-up has just checked; hourly, so a full disk is not hammered
         while True:
+            slept = time.monotonic()
             time.sleep(30)
             try:
+                if time.monotonic() - slept < 60:   # longer: the PC was asleep, so a running job had no chance to report in
+                    self._free_stuck_scan()
+                else:
+                    self._beat()
                 self._save_errors()
                 if time.monotonic() >= backup_check:
                     backup_check = time.monotonic() + 3600
@@ -471,9 +531,8 @@ class Scraper:
             self._beat()   # every launch attempt can take its own while; the stall warning must not count them as one
             try:
                 self._ctx = self._pw.chromium.launch_persistent_context(
-                    str(PROFILE_DIR), channel=channel, headless=False, args=args, locale="vi-VN",
+                    str(PROFILE_DIR), channel=channel, headless=False, args=args, locale="vi-VN", timeout=90000,
                     viewport={"width": 1280, "height": 900})
-
                 break
             except Exception as e:
                 profile_busy = profile_busy or "existing browser session" in str(e) or "already in use" in str(e)
@@ -481,6 +540,8 @@ class Scraper:
         else:
             self._close_browser()
             print("\n".join(errors))
+            if any("timeout" in e.lower() for e in errors) and not profile_busy:
+                raise RuntimeError("Trình duyệt mở quá lâu (timeout)")   # a busy PC, not a missing browser: tried again
             if profile_busy:
                 raise ProfileBusyError(
                     f"Hồ sơ trình duyệt của tool đang bị một cửa sổ trình duyệt khác giữ ({PROFILE_DIR}). "
@@ -513,6 +574,7 @@ class Scraper:
             page.goto(f"https://www.tiktok.com/@{key}", wait_until="domcontentloaded", timeout=60000)
             raw = None
             for _ in range(20):
+                self._beat()
                 raw = _evaluate_after_navigation(
                     page, "() => document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')?.textContent")
                 if raw:
@@ -610,7 +672,7 @@ class Scraper:
                 with self.lock:
                     if self.current:
                         self.current["videos"] = len(items)
-                        self.current["beat"] = time.time()
+                        self.current["beat"] = time.monotonic()
                 return new
 
             def enough():
@@ -667,7 +729,7 @@ class Scraper:
                 whole = not last_empty or bool(video_count) and len(items) >= video_count
             else:
                 counts = {_int((info.get(k) or {}).get("videoCount"), None) for k in ("stats", "statsV2")} - {None}
-                whole = last_empty and not listed and counts == {0} and not self._has_captcha(page, unknown=True)
+                whole = last_empty and not listed and counts == {0} and not self._has_captcha(page, unsure=True)
             # Without the account id nobody knows whose list this is.
             full = is_full and complete and whole and bool(user.get("secUid") or not known)
             db.finish_scan(key, videos, full=full)
@@ -704,6 +766,7 @@ class Scraper:
                 except Exception:
                     pass
                 for _ in range(24):
+                    self._beat()
                     try:
                         raw = page.evaluate(
                             "() => document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')?.textContent")
@@ -794,11 +857,14 @@ class Scraper:
         return solved
 
     @staticmethod
-    def _has_captcha(page, unknown=False):
+    def _has_captcha(page, unsure=False):
+        """Is a captcha on screen? With `unsure`, also yes for a hidden one and for a page that cannot be asked."""
         try:
-            return page.locator("#captcha-container, .captcha_verify_container, [class*='captcha']").count() > 0
-        except Exception:
-            return unknown
+            return page.locator(CAPTCHA_ANY if unsure else CAPTCHA_VISIBLE).count() > 0
+        except Exception as exc:
+            if not unsure and any(m in str(exc).lower() for m in BROWSER_GONE):
+                raise   # no answer at all: let the job be tried again
+            return unsure
 
 
 MAX_PINNED = 3

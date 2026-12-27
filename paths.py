@@ -24,7 +24,7 @@ def _writable(d: Path) -> bool:
 
 def _data_dir() -> Path:
     if os.environ.get("TDK_DATA_DIR"):
-        d = Path(os.environ["TDK_DATA_DIR"])
+        d = Path(os.environ["TDK_DATA_DIR"]).absolute()   # the browser is found again by this path
         d.mkdir(parents=True, exist_ok=True)
         return d
     if not FROZEN:
