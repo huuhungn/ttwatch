@@ -198,6 +198,7 @@ class Scraper:
     RETRY_DELAYS = (5, 15)
     CAPTCHA_WAIT_STEPS = 90        # x 2 s = wait up to 3 minutes for the user to solve the captcha
     CAPTCHA_COOLDOWN = 600         # after giving up, do not pop the window up again for 10 minutes
+    _freed_at = float("-inf")        # when _free_stuck_scan last ended the browser (monotonic)
     batch: dict | None = None        # the run of queued jobs in progress: {"total", "done", "errors", "started"}
     last_batch: dict | None = None   # summary of the run that just ended, for the page: {"done", "errors", "seconds", "ended"}
 
@@ -306,7 +307,7 @@ class Scraper:
             for pid in pids:
                 try:
                     os.kill(pid, signal.SIGTERM)
-                    job["beat"] = time.monotonic()   # the retry gets its own full wait; if nothing ends, the page keeps warning
+                    self._freed_at = job["beat"] = time.monotonic()   # the retry gets its own full wait; if nothing ends, the page keeps warning
                 except OSError:
                     pass   # already gone
 
@@ -454,7 +455,9 @@ class Scraper:
             except Exception as e:
                 traceback.print_exc()
                 self._close_browser()
-                if attempt < attempts and _is_transient(e):
+                # A browser the tool has just ended can hold its profile for half a minute more on a busy PC.
+                leaving = isinstance(e, ProfileBusyError) and time.monotonic() - self._freed_at < STALL_AFTER
+                if attempt < attempts and (leaving or _is_transient(e)):
                     self._beat(f"Lỗi tạm thời, thử lại lần {attempt + 1}/{attempts}")
                     db.set_status(
                         key, "running",
