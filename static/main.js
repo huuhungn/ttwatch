@@ -150,6 +150,8 @@ function glowChanged(before) {
     }
   }
 }
+// A class left behind would play again each time its tab is shown.
+table.tbody.addEventListener("animationend", (e) => e.target.classList.remove("glow-up", "glow-down"));
 
 function renderInterrupted(n) {
   const b = $("#bannerInterrupted");

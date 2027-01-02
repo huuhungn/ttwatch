@@ -176,6 +176,8 @@ class UiTest(unittest.TestCase):
 
         p.route("**/api/channels", channels)
         self.open_home()
+        p.wait_for_selector("#table svg.spark")  # the sparklines redraw the rows once
+        p.add_style_tag(content=".glow-up, .glow-down { animation-duration: 60s !important; }")  # ends when the test says so
         glowing = "[...document.querySelectorAll('.glow-up, .glow-down')].map(e => e.className.match(/col-\\w+|glow-\\w+/g).join(' ')).sort()"
         self.assertEqual(p.evaluate(glowing), [])
         changes.update({"alpha": {"followers": 12345}, "beta": {"likes": 1}, "gamma": {"followers": None}})
@@ -183,9 +185,19 @@ class UiTest(unittest.TestCase):
         p.wait_for_selector(".glow-up")
         self.assertEqual(p.evaluate(glowing), ["col-followers glow-up", "col-likes glow-down"])
         self.assertIn("12.345", p.locator(".glow-up").inner_text())
+        animation = "getComputedStyle(document.querySelector('.glow-up')).animationName"
+        self.assertEqual(p.evaluate(animation), "glow")
+        p.emulate_media(reduced_motion="reduce")
+        self.assertEqual(p.evaluate(animation), "none")
+        p.emulate_media(reduced_motion="no-preference")
+        # Once it has played, the same row must not glow again when the tab is hidden and shown.
+        p.evaluate("window.glowRow = document.querySelector('.glow-up').closest('tr');"
+                   " document.querySelectorAll('.glow-up, .glow-down').forEach(e => e.getAnimations().forEach(a => a.finish()))")
+        p.wait_for_function("!document.querySelector('.glow-up, .glow-down')")
+        self.assertTrue(p.evaluate("glowRow.isConnected"))
         changes["gamma"] = {"followers": 60}  # unknown before, so there is no change to show
         p.evaluate("load()")
-        p.wait_for_function("!document.querySelector('.glow-up, .glow-down')")
+        self.assertEqual(p.evaluate(glowing), [])
         p.click("#table th[data-key=followers]")
         self.assertEqual(p.evaluate(glowing), [])
 
