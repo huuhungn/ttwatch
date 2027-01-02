@@ -138,6 +138,60 @@ class UiTest(unittest.TestCase):
         self.assertEqual(p.locator("#table tbody tr").count(), 2)
         self.shot("channels")
 
+    def test_each_channel_shows_its_state_trend_and_highlight(self):
+        p = self.page
+        self.open_home()
+        p.wait_for_selector("#table svg.spark")
+        row = lambda name: p.locator(f'#table tbody tr:has-text("{name}")')
+        self.assertIn("Kênh không tồn tại", row("Gamma").locator(".col-username .mark.err").get_attribute("title"))
+        self.assertIn("err", row("Gamma").get_attribute("class"))
+        self.assertEqual(row("Alpha").locator(".col-username .mark").count(), 0)
+        self.assertIn("+42,9%", row("Alpha").locator("td.col-trend").inner_text())
+        self.assertIn("3 video trong 7 ngày", row("Alpha").locator("td.col-highlight").inner_text())
+        self.assertIn("+240 follow", row("Beta").locator("td.col-highlight").inner_text())
+
+    def test_trend_line_ignores_noise_and_shares_a_lead(self):
+        p = self.page
+        self.open_home()
+        p.wait_for_selector("#table svg.spark")
+        for values, cls in (([9100, 9098, 9103, 9097], "flat"), ([8400, 12000], "up"), ([100, 90], "down"), ([0, 0], "flat")):
+            self.assertIn(f"spark {cls}", p.evaluate("(v) => Charts.spark(v)", values))
+        first, second, third = p.evaluate("""() => {
+            window.channelRows = ["one", "two", "three"].map((username) => ({ username, followers: 1000 }));
+            sparks = { one: [1000, 1100], two: [2000, 2200], three: [1000, 1020] };
+            return channelRows.map(highlight);
+        }""")
+        self.assertIn("Tăng nhanh nhất · +10%", first)
+        self.assertIn("Tăng nhanh nhất · +10%", second)
+        self.assertNotIn("Tăng nhanh nhất", third)
+        self.assertIn("+20 follow gần đây", third)
+
+    def test_highlight_makes_no_claim_from_old_numbers(self):
+        p = self.page
+        self.open_home()
+        p.wait_for_selector("#table svg.spark")
+        silent, unread, private, broken, healthy, slow = p.evaluate("""() => {
+            const ago = (days) => Math.floor(Date.now() / 1000) - days * 86400;
+            const row = (username, more) => ({ username, followers: 1000, status: "done", added_at: ago(60), updated_at: ago(0), ...more });
+            window.channelRows = [
+                row("silent", { last_post: ago(20) }),
+                row("unread", { last_post: ago(20), updated_at: ago(20) }),
+                row("private", { last_post: ago(20), private: 1 }),
+                row("broken", { last_post: ago(20), status: "error" }),
+                row("healthy"),
+                row("slow"),
+            ];
+            sparks = { broken: [1000, 1400], healthy: [1000, 1120], slow: [1000, 1010] };
+            return channelRows.map(highlight);
+        }""")
+        self.assertIn("20 ngày chưa đăng", silent)
+        for html in (unread, private, broken):
+            self.assertNotIn("chưa đăng", html)
+        self.assertNotIn("Tăng nhanh nhất", broken)
+        self.assertIn("+400 follow", broken)
+        self.assertIn("Tăng nhanh nhất · +12%", healthy)
+        self.assertNotIn("Tăng nhanh nhất", slow)
+
     def _drawing(self, selector):
         return self.page.evaluate(
             "s => { const c = getComputedStyle(document.querySelector(s), '::before');"
