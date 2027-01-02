@@ -142,7 +142,7 @@ class UiTest(unittest.TestCase):
         p = self.page
         self.open_home()
         p.wait_for_selector("#table svg.spark")
-        row = lambda name: p.locator(f'#table tbody tr:has(a.uname:text-is("@{name}"))')
+        row = lambda name: p.locator(f'#table tbody tr:has-text("{name}")')
         self.assertIn("Kênh không tồn tại", row("Gamma").locator(".col-username .mark.err").get_attribute("title"))
         self.assertIn("err", row("Gamma").get_attribute("class"))
         self.assertEqual(row("Alpha").locator(".col-username .mark").count(), 0)
