@@ -108,6 +108,23 @@ table.mini { width: 100%; border-collapse: collapse; }
 .mini .clip { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .none-yet { color: var(--muted); padding: 10px 2px; font-size: 13px; }
 
+/* empty states: our own line drawings (static/empty-*.svg) above the text */
+.empty:not(.no-match)::before, .chart-empty::before, .overview-empty::before,
+#pane-alerts .panel > .none-yet::before, #drawer .panel > .none-yet::before {
+  content: ""; display: block; width: 120px; height: 80px; margin: 0 auto 10px; background: center / contain no-repeat url("empty-videos.svg");
+}
+#pane-channels .empty::before, .overview-empty::before { background-image: url("empty-channels.svg"); }
+.chart-empty::before { background-image: url("empty-history.svg"); }
+#pane-alerts .panel > .none-yet::before { background-image: url("empty-alerts.svg"); }
+#pane-alerts .panel > .none-yet, #drawer .panel > .none-yet { text-align: center; max-width: 56ch; margin: 0 auto; padding: 20px 8px; }
+@media (max-width: 720px) { .empty { padding: 20px; } } /* keeps the text in view under the drawing */
+/* a number that changed since the last poll glows once */
+@media (prefers-reduced-motion: no-preference) {
+  .glow-up, .glow-down { animation: glow 0.9s ease-out; }
+  .glow-down { --glow: var(--down); }
+}
+@keyframes glow { from { background: color-mix(in srgb, var(--glow, var(--up)) 24%, transparent); } }
+
 /* charts */
 .chart { width: 100%; }
 .chart svg { display: block; }

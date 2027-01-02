@@ -192,6 +192,69 @@ class UiTest(unittest.TestCase):
         self.assertIn("Tăng nhanh nhất · +12%", healthy)
         self.assertNotIn("Tăng nhanh nhất", slow)
 
+    def _drawing(self, selector):
+        return self.page.evaluate(
+            "s => { const c = getComputedStyle(document.querySelector(s), '::before');"
+            " return c.content === 'none' ? '' : c.backgroundImage; }", selector)
+
+    def test_empty_states_show_their_drawing_but_a_search_without_a_match_does_not(self):
+        p = self.page
+        self.open_home()
+        p.fill("#search", "zzz")
+        empty = p.locator("#table .empty")
+        self.assertIn("Thử xóa ô tìm kiếm", empty.inner_text())
+        self.assertEqual(self._drawing("#table .empty"), "")
+
+        p.route("**/api/channels", lambda r: r.fulfill(json={"channels": [], "worker": {"queue": 0, "current": None}}))
+        p.route("**/api/alerts*", lambda r: r.fulfill(json={"alerts": [], "unread": 0}))
+        p.reload()
+        p.wait_for_selector("#table .empty", state="visible")
+        self.assertIn("Chưa có kênh nào", empty.inner_text())
+        self.assertIn("empty-channels.svg", self._drawing("#table .empty"))
+        p.click("#tab-alerts")
+        p.wait_for_selector("#pane-alerts .none-yet")
+        self.assertIn("empty-alerts.svg", self._drawing("#pane-alerts .panel > .none-yet"))
+        for name in ("channels", "history", "alerts", "videos"):
+            r = p.request.get(f"{self.base}/static/empty-{name}.svg")
+            self.assertEqual((r.status, r.headers["content-type"]), (200, "image/svg+xml"))
+
+    def test_a_number_that_changed_since_the_last_poll_glows(self):
+        p = self.page
+        changes = {}
+
+        def channels(route):
+            data = route.fetch().json()
+            for c in data["channels"]:
+                c.update(changes.get(c["username"], {}))
+            route.fulfill(json=data)
+
+        p.route("**/api/channels", channels)
+        self.open_home()
+        p.wait_for_selector("#table svg.spark")  # the sparklines redraw the rows once
+        p.add_style_tag(content=".glow-up, .glow-down { animation-duration: 60s !important; }")  # ends when the test says so
+        glowing = "[...document.querySelectorAll('.glow-up, .glow-down')].map(e => e.className.match(/col-\\w+|glow-\\w+/g).join(' ')).sort()"
+        self.assertEqual(p.evaluate(glowing), [])
+        changes.update({"alpha": {"followers": 12345}, "beta": {"likes": 1}, "gamma": {"followers": None}})
+        p.evaluate("load()")
+        p.wait_for_selector(".glow-up")
+        self.assertEqual(p.evaluate(glowing), ["col-followers glow-up", "col-likes glow-down"])
+        self.assertIn("12.345", p.locator(".glow-up").inner_text())
+        animation = "getComputedStyle(document.querySelector('.glow-up')).animationName"
+        self.assertEqual(p.evaluate(animation), "glow")
+        p.emulate_media(reduced_motion="reduce")
+        self.assertEqual(p.evaluate(animation), "none")
+        p.emulate_media(reduced_motion="no-preference")
+        # Once it has played, the same row must not glow again when the tab is hidden and shown.
+        p.evaluate("window.glowRow = document.querySelector('.glow-up').closest('tr');"
+                   " document.querySelectorAll('.glow-up, .glow-down').forEach(e => e.getAnimations().forEach(a => a.finish()))")
+        p.wait_for_function("!document.querySelector('.glow-up, .glow-down')")
+        self.assertTrue(p.evaluate("glowRow.isConnected"))
+        changes["gamma"] = {"followers": 60}  # unknown before, so there is no change to show
+        p.evaluate("load()")
+        self.assertEqual(p.evaluate(glowing), [])
+        p.click("#table th[data-key=followers]")
+        self.assertEqual(p.evaluate(glowing), [])
+
     def test_overview_and_alerts_tabs(self):
         p = self.page
         self.open_home()
@@ -644,6 +707,20 @@ class UiTest(unittest.TestCase):
         # Still hidden after the next poll.
         p.wait_for_timeout(2500)
         self.assertEqual(p.locator("#btnDismissRun").count(), 0)
+
+    def test_tables_keep_a_usable_height_in_a_small_window(self):
+        p = self.page
+        for width, height in ((390, 844), (1000, 420)):
+            p.set_viewport_size({"width": width, "height": height})
+            for path in ("/", "/videos?u=alpha"):
+                with self.subTest(path=path, width=width):
+                    p.goto(self.base + path)
+                    p.wait_for_selector("#table tbody tr")
+                    self.assertGreaterEqual(p.locator("#table").bounding_box()["height"], 250)
+                    # the page scrolls far enough to show the whole table
+                    p.evaluate("document.querySelector('#table').scrollIntoView({block: 'end'})")
+                    box = p.locator("#table").bounding_box()
+                    self.assertLessEqual(box["y"] + box["height"], height + 1)
 
     def test_scan_pace_setting_is_saved(self):
         p = self.page

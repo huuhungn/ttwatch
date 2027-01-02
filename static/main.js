@@ -193,8 +193,10 @@ async function load() {
     const json = JSON.stringify([rows, [...pendingDelete.keys()]]);
     if (json !== lastJson) {
       lastJson = json;
+      const before = firstLoad ? null : new Map(rowsNow().map((r) => [r.username, r]));
       window.channelRows = rows;
       table.setRows(rows);
+      if (before) glowChanged(before);
       updateGroups(rows);
     }
     firstLoad = false;
@@ -202,6 +204,19 @@ async function load() {
     $("#worker").innerHTML = '<span style="color:var(--down)">⚠ Tool đã tắt – hãy mở lại file ttwatch.exe</span>';
   }
 }
+
+// A number that changed since the last poll glows once; the new value is there from the first frame.
+function glowChanged(before) {
+  for (const tr of table.tbody.rows) {
+    const now = table.view[+tr.dataset.i], old = before.get(now.username);
+    for (const k of ["followers", "likes", "total_views"]) {
+      if (old && old[k] != null && now[k] != null && old[k] !== now[k])
+        tr.querySelector(`.col-${k}`)?.classList.add(now[k] > old[k] ? "glow-up" : "glow-down");
+    }
+  }
+}
+// A class left behind would play again each time its tab is shown.
+table.tbody.addEventListener("animationend", (e) => e.target.classList.remove("glow-up", "glow-down"));
 
 function renderInterrupted(n) {
   const b = $("#bannerInterrupted");
