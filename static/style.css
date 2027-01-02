@@ -143,7 +143,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--sel-border); }
   border: 1px solid var(--border);
   border-radius: 10px;
   position: relative;
-  min-height: 0;
+  min-height: min(420px, 60vh); /* in a small window the page scrolls instead of squeezing the table away */
 }
 table.grid { border-collapse: separate; border-spacing: 0; width: 100%; }
 .grid th, .grid td {
