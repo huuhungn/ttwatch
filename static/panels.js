@@ -352,7 +352,11 @@ $("#drawer").addEventListener("keydown", (e) => {
 const cmp = { users: [], metric: "followers", days: 30, pct: false, stop: null };
 
 function openCompare(sel) {
-  cmp.users = sel.slice(0, 6).map((c) => c.username);
+  const chosen = sel.slice(0, 6);
+  cmp.users = chosen.map((c) => c.username);
+  // Next to a channel many times its size a small one is a flat line, so compare growth instead of values.
+  const f = chosen.map((c) => c.followers).filter((n) => n > 0);
+  cmp.pct = f.length > 1 && Math.max(...f) > 5 * Math.min(...f);
   $("#cmpTitle").textContent = `So sánh ${cmp.users.length} kênh`;
   $("#dlgCompare").showModal();
   paintCompare();
@@ -370,7 +374,7 @@ async function paintCompare() {
     return;
   }
   const names = cmp.users.filter((u) => data.series[u]);
-  const toPct = (pts) => (pts.length && pts[0][1] ? pts.map((p) => [p[0], (p[1] / pts[0][1] - 1) * 100]) : pts.map((p) => [p[0], 0]));
+  const toPct = (pts) => (pts.length && pts[0][1] ? pts.map((p) => [p[0], (p[1] / pts[0][1] - 1) * 100]) : []); // from 0 there is no percentage
   const series = names.map((u, i) => ({
     name: displayName(rowOf(u) || { username: u }),
     points: cmp.pct ? toPct(data.series[u]) : data.series[u],
@@ -379,15 +383,24 @@ async function paintCompare() {
   }));
   cmp.stop?.();
   const pctFmt = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1).replace(".", ",") + "%";
-  cmp.stop = Charts.line($("#cmpChart"), series, { fmt: cmp.pct ? pctFmt : plainNf, axisFmt: cmp.pct ? (v) => `${String(v).replace(".", ",")}%` : undefined, height: 280, label: "So sánh kênh" });
+  const now = Date.now() / 1000;
+  cmp.stop = Charts.line($("#cmpChart"), series, {
+    fmt: cmp.pct ? pctFmt : plainNf, axisFmt: cmp.pct ? (v) => `${String(v).replace(".", ",")}%` : undefined, height: 280, label: "So sánh kênh",
+    fraction: cmp.pct, from: cmp.days ? now - cmp.days * 86400 : undefined, to: now,
+  });
   $("#cmpLegend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("");
+  // Only the table is sorted: a channel keeps its colour and its place in the legend.
+  const rows = names.map((u, i) => {
+    const p = data.series[u], a = p[0]?.[1], b = p[p.length - 1]?.[1];
+    const d = p.length > 1 ? b - a : null;
+    return { s: series[i], a, b, d, pct: d !== null && a ? (d / a) * 100 : null, partial: (data.partial || []).includes(u) };
+  }).sort((x, y) => (y.pct ?? -Infinity) - (x.pct ?? -Infinity) || 0);
   $("#cmpTable").innerHTML =
-    '<table class="mini"><tr><th>Kênh</th><th class="r">Hiện tại</th><th class="r">Đầu kỳ</th><th class="r">Thay đổi</th><th class="r">%</th></tr>' +
-    series.map((s) => {
-      const p = s.raw;
-      if (!p.length) return `<tr><td>${esc(s.name)}</td><td class="r" colspan="4">–</td></tr>`;
-      const a = p[0][1], b = p[p.length - 1][1], d = b - a;
-      return `<tr><td><i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:${s.color}"></i>${esc(s.name)}</td><td class="r">${plainNf(b)}</td><td class="r">${plainNf(a)}</td><td class="r"><span class="delta ${d >= 0 ? "up" : "down"}">${d > 0 ? "+" : d < 0 ? "−" : ""}${plainNf(Math.abs(d))}</span></td><td class="r">${a ? ((d / a) * 100).toFixed(1).replace(".", ",") + "%" : "–"}</td></tr>`;
+    '<table class="mini"><tr><th>Kênh</th><th class="r">Hiện tại</th><th class="r">Đầu kỳ</th><th class="r">Thay đổi</th><th class="r">%</th><th></th></tr>' +
+    rows.map(({ s, a, b, d, pct, partial }) => {
+      if (!s.raw.length) return `<tr><td>${esc(s.name)}</td><td class="r" colspan="4">–</td><td></td></tr>`;
+      const change = d === null ? "–" : `<span class="delta ${d > 0 ? "up" : d < 0 ? "down" : ""}">${d > 0 ? "+" : d < 0 ? "−" : ""}${plainNf(Math.abs(d))}</span>`;
+      return `<tr><td><i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:${s.color}"></i>${esc(s.name)}</td><td class="r">${plainNf(b)}</td><td class="r">${plainNf(a)}</td><td class="r">${change}</td><td class="r">${pct === null ? "–" : pctFmt(pct)}</td><td class="note">${partial ? "mới theo dõi" : ""}</td></tr>`;
     }).join("") + "</table>";
 }
 $("#dlgCompare").addEventListener("click", (e) => {
