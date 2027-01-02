@@ -138,6 +138,32 @@ class UiTest(unittest.TestCase):
         self.assertEqual(p.locator("#table tbody tr").count(), 2)
         self.shot("channels")
 
+    def _drawing(self, selector):
+        return self.page.evaluate(
+            "s => { const c = getComputedStyle(document.querySelector(s), '::before');"
+            " return c.content === 'none' ? '' : c.backgroundImage; }", selector)
+
+    def test_empty_states_show_their_drawing_but_a_search_without_a_match_does_not(self):
+        p = self.page
+        self.open_home()
+        p.fill("#search", "zzz")
+        empty = p.locator("#table .empty")
+        self.assertIn("Thử xóa ô tìm kiếm", empty.inner_text())
+        self.assertEqual(self._drawing("#table .empty"), "")
+
+        p.route("**/api/channels", lambda r: r.fulfill(json={"channels": [], "worker": {"queue": 0, "current": None}}))
+        p.route("**/api/alerts*", lambda r: r.fulfill(json={"alerts": [], "unread": 0}))
+        p.reload()
+        p.wait_for_selector("#table .empty", state="visible")
+        self.assertIn("Chưa có kênh nào", empty.inner_text())
+        self.assertIn("empty-channels.svg", self._drawing("#table .empty"))
+        p.click("#tab-alerts")
+        p.wait_for_selector("#pane-alerts .none-yet")
+        self.assertIn("empty-alerts.svg", self._drawing("#pane-alerts .panel > .none-yet"))
+        for name in ("channels", "history", "alerts", "videos"):
+            r = p.request.get(f"{self.base}/static/empty-{name}.svg")
+            self.assertEqual((r.status, r.headers["content-type"]), (200, "image/svg+xml"))
+
     def test_overview_and_alerts_tabs(self):
         p = self.page
         self.open_home()

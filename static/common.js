@@ -231,7 +231,8 @@ class DataTable {
       })
       .join("");
     this.emptyEl.style.display = view.length ? "none" : "block";
-    this.emptyEl.innerHTML = this.rows.length ? "Không có kết quả phù hợp" : this.emptyText || "Chưa có dữ liệu";
+    this.emptyEl.classList.toggle("no-match", this.rows.length > 0);
+    this.emptyEl.innerHTML = this.rows.length ? "Không có kết quả phù hợp. Thử xóa ô tìm kiếm hoặc bỏ bớt bộ lọc." : this.emptyText || "Chưa có dữ liệu";
     this.onSelectionChange?.(this.getSelected());
   }
 
