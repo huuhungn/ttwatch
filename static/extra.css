@@ -133,7 +133,8 @@ table.mini { width: 100%; border-collapse: collapse; }
 .panel h4 { flex-wrap: wrap; }
 .seg { flex: none; }
 .seg button { white-space: nowrap; }
-.mini .note { color: var(--muted); }
+.mini .note { color: var(--muted); white-space: nowrap; }
+#cmpTable { overflow-x: auto; }
 
 .spark { vertical-align: middle; }
 .spark polyline { stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
