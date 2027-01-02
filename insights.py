@@ -98,6 +98,16 @@ def _delta_at(rows, cutoff, field):
             "pct": round(delta / base[field] * 100, 1) if base[field] else None}
 
 
+def _value_at(rows, ts, field, slack):
+    """`field` at `ts`, on the straight line between the snapshots around it; None without a fresh one before it."""
+    rows = [r for r in rows if r[field] is not None]
+    a = next((r for r in reversed(rows) if r["ts"] <= ts), None)
+    if a is None or ts - a["ts"] > slack or (field == "total_views" and not a[field]):
+        return None   # 0 views: the videos were not read yet, the first full scan is not growth
+    b = next((r for r in rows if r["ts"] > ts), a)
+    return round(a[field] + (b[field] - a[field]) * (ts - a["ts"]) / ((b["ts"] - a["ts"]) or 1))
+
+
 def _period(rows, now, days, field):
     """_delta_at for the last `days`, plus `prev`: the change over the same number of days before that.
 
@@ -113,11 +123,12 @@ def _period(rows, now, days, field):
     exact = not cur["partial"] and cut - cur["since"] <= slack and now - until <= slack
     prev = None
     if exact:
-        before = _delta_at([r for r in rows if r["ts"] <= cut], cut - days * DAY, field)
-        if before and not before["partial"] and cut - days * DAY - before["since"] <= slack:
-            prev = before["delta"]
-            if field == "total_views" and before["value"] == before["delta"]:
-                prev = None   # from 0 views: the first full scan, not growth
+        # Scans are irregular: both periods are cut to the same length, or the longer one would look faster.
+        start = until - days * DAY
+        mid, old = (_value_at(rows, t, field, slack) for t in (start, start - days * DAY))
+        if mid is not None and old is not None:
+            delta, prev = cur["value"] - mid, mid - old
+            cur.update(delta=delta, pct=round(delta / mid * 100, 1) if mid else None)
     return {**cur, "until": until, "exact": exact, "prev": prev}
 
 
@@ -181,7 +192,7 @@ def overview(now=None, stale_days=3, top=10):
             v = _period(rows, now, days, "total_views")
             if f is not None:
                 by_followers.append({**brief(ch), **f})
-            if v is not None:
+            if v is not None and v["value"] != v["delta"]:   # from 0 views: a first full scan, not growth
                 by_views.append({**brief(ch), **v})
         by_followers.sort(key=lambda r: r["delta"], reverse=True)
         by_views.sort(key=lambda r: r["delta"], reverse=True)

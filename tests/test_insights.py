@@ -194,7 +194,7 @@ class OverviewTest(unittest.TestCase):
             return self.insights._period(rows, NOW, 7, field)
 
         full = period((14.5, 100), (7.5, 120), (1 / 24, 150))
-        self.assertEqual((full["delta"], full["prev"], full["exact"], full["partial"]), (30, 20, True, False))
+        self.assertEqual((full["delta"], full["prev"], full["exact"], full["partial"]), (28, 21, True, False))   # both cut to 7 days
         self.assertEqual(full["until"], NOW - 3600)
         young = period((3, 100), (1, 120))
         self.assertEqual((young["partial"], young["exact"], young["prev"]), (True, False, None))
@@ -205,6 +205,16 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual((first_scan["delta"], first_scan["prev"]), (50, None))
         self.assertIsNone(period((1, 100)))
 
+    def test_constant_growth_is_equal_in_both_periods_with_irregular_scans(self):
+        hour = 3600
+        def period(hours, days, per_hour):
+            rows = [{"ts": NOW - h * hour, "followers": 10_000 - h * per_hour} for h in hours]
+            return self.insights._period(rows, NOW, days, "followers")
+        daily = period([24 * d - 1 for d in range(20, 0, -1)] + [0], 7, 4)   # every day at 09:00, today at 08:00
+        self.assertEqual((daily["delta"], daily["prev"]), (672, 672))
+        day = period([48, 36, 0], 1, 4)
+        self.assertEqual((day["delta"], day["prev"]), (96, 96))
+
     def test_week_totals_use_the_same_channels_in_both_periods(self):
         db = _fresh_db("overview-week")
         db.add_channels(["full", "young"])
@@ -213,9 +223,9 @@ class OverviewTest(unittest.TestCase):
         _snap(db, "young", NOW - 2 * DAY, 1000)
         _snap(db, "young", NOW - 100, 9000)
         week = self.insights.overview(now=NOW)["week"]
-        self.assertEqual(week["followers"], {"delta": 30, "prev": 20, "counted": 1, "channels": 2})
-        self.assertEqual(week["likes"], {"delta": 10, "prev": 5, "counted": 1, "channels": 2})
-        self.assertEqual(week["total_views"], {"delta": 200, "prev": 500, "counted": 1, "channels": 2})
+        self.assertEqual(week["followers"], {"delta": 28, "prev": 21, "counted": 1, "channels": 2})
+        self.assertEqual(week["likes"], {"delta": 9, "prev": 6, "counted": 1, "channels": 2})
+        self.assertEqual(week["total_views"], {"delta": 189, "prev": 482, "counted": 1, "channels": 2})
 
     def test_falling_channels_are_listed_even_with_many_gainers(self):
         db = _fresh_db("overview-losers")
@@ -238,7 +248,7 @@ class OverviewTest(unittest.TestCase):
             _snap(db, "demo", int(now - days * DAY), followers)
         week = client.get("/api/channels/demo/history?days=7").json()
         self.assertEqual(set(week["periods"]), {"followers", "likes", "video_count", "total_views"})
-        self.assertEqual((week["periods"]["followers"]["delta"], week["periods"]["followers"]["prev"]), (30, 20))
+        self.assertEqual((week["periods"]["followers"]["delta"], week["periods"]["followers"]["prev"]), (28, 21))
         self.assertEqual([p["followers"] for p in week["points"]], [150])
         everything = client.get("/api/channels/demo/history?days=0").json()
         self.assertIsNone(everything["periods"])

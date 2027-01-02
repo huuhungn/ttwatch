@@ -58,10 +58,10 @@ const dm = (ts) => fmtDate(ts).slice(0, 5);
 const deltaCls = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
 
 // The change over the chosen range next to the same number of days before it. p: one metric of /history `periods`.
-function periodHtml(p, days, metric, scanned = true) {
+function periodHtml(p, days, metric, scanned = true, updated = 0) {
   const note = (text) => `<div class="muted">${text}</div>`;
   if (!p) {
-    return `<div class="period">${note(metric === "total_views" && !scanned ? "Chưa quét video nên chưa có tổng view." : "Cần ít nhất hai lần cập nhật để tính mức thay đổi.")}</div>`;
+    return `<div class="period">${note(metric === "total_views" && !scanned ? "Chưa quét video nên chưa có tổng view." : days && updated && updated < Date.now() / 1000 - days * 86400 ? `Chưa có lần cập nhật nào trong ${days} ngày qua.` : "Cần ít nhất hai lần cập nhật để tính mức thay đổi.")}</div>`;
   }
   const when = p.exact ? `trong ${days} ngày qua` : `từ ${dm(p.since)} đến ${dm(p.until)}`;
   const move = p.delta ? `từ ${plainNf(p.value - p.delta)} ${p.delta > 0 ? "lên" : "xuống"} ${plainNf(p.value)}` : `không đổi, vẫn là ${plainNf(p.value)}`;
@@ -139,10 +139,12 @@ async function renderOverview() {
   };
   const from = o.generated_at - 30 * 86400;
   const recent = o.series.filter((p) => p.ts >= from);
+  const before = o.series.filter((p) => p.ts < from).pop();
+  if (before) recent.unshift({ ...before, ts: from });   // the totals the 30 days started with
   const sum = (key) => {
     if (recent.length < 2) return "";
     const first = recent[0][key], diff = recent[recent.length - 1][key] - first;
-    return `<div class="chart-sum"><span class="delta">${signed(diff)}${first ? ` (${pctText(Math.round((diff / first) * 1000) / 10)})` : ""}</span> trong 30 ngày qua</div>`;
+    return `<div class="chart-sum"><span class="delta">${signed(diff)}${first ? ` (${pctText(Math.round((diff / first) * 1000) / 10)})` : ""}</span> ${before ? "trong 30 ngày qua" : "từ " + dm(recent[0].ts)}</div>`;
   };
   const miniList = (rows, empty, extra) =>
     rows.length
@@ -397,7 +399,7 @@ async function paintDrawer() {
     `<div class="panel"><h4>Lịch sử <span class="spacer"></span>` +
     seg([["followers", "Follow"], ["likes", "Tim"], ["total_views", "View"], ["video_count", "Video"]], dr.metric, "dmetric") + " " +
     seg([[7, "7 ngày"], [30, "30 ngày"], [90, "90 ngày"], [0, "Tất cả"]], dr.days, "ddays") +
-    `</h4>${periodHtml(period, days, dr.metric, c.total_views != null)}<div id="drChart"></div><div class="muted" style="margin-top:4px">${recorded} lần ghi nhận.</div></div>` +
+    `</h4>${periodHtml(period, days, dr.metric, c.total_views != null, c.updated_at)}<div id="drChart"></div><div class="muted" style="margin-top:4px">${recorded} lần ghi nhận.</div></div>` +
     insight +
     `<div class="scan-opts">` +
     `<button class="btn" id="drVideos">▤ Danh sách video</button>` +

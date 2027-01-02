@@ -203,6 +203,17 @@ class UiTest(unittest.TestCase):
         p.wait_for_selector("#pane-overview .cards")
         self.assertIn("7 ngày trước", p.locator("#pane-overview .cards").inner_text())
 
+        def gap(route):   # no scan around day 30: the older total is the start
+            body = route.fetch().json()
+            body["series"] = [{"ts": body["generated_at"] - d * 86400, "followers": f, "total_views": f}
+                              for d, f in ((31, 1000), (10, 5000), (0, 5200))]
+            route.fulfill(json=body)
+
+        p.route("**/api/overview", gap)
+        p.evaluate("renderOverview()")
+        p.wait_for_function("document.querySelector('#pane-overview .chart-sum').textContent.includes('+4.200')")
+        p.unroute("**/api/overview")
+
         def no_channels(route):
             body = route.fetch().json()
             body["totals"]["channels"] = 0
