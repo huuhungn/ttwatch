@@ -52,29 +52,100 @@ function chLink(c) {
   return `<a href="#" data-open="${esc(c.username)}">${esc(displayName(c))}</a>`;
 }
 
+const signed = (n) => (n > 0 ? "+" : n < 0 ? "−" : "") + plainNf(Math.abs(n));
+const pctText = (p) => (p > 0 ? "+" : p < 0 ? "−" : "") + String(Math.abs(p)).replace(".", ",") + "%";
+const dm = (ts) => fmtDate(ts).slice(0, 5);
+const deltaCls = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
+
+// The change over the chosen range next to the same number of days before it. p: one metric of /history `periods`.
+function periodHtml(p, days, metric, scanned = true, updated = 0) {
+  const note = (text) => `<div class="muted">${text}</div>`;
+  if (!p) {
+    return `<div class="period">${note(metric === "total_views" && !scanned ? "Chưa quét video nên chưa có tổng view." : days && updated && updated < Date.now() / 1000 - days * 86400 ? `Chưa có lần cập nhật nào trong ${days} ngày qua.` : "Cần ít nhất hai lần cập nhật để tính mức thay đổi.")}</div>`;
+  }
+  const when = p.exact ? `trong ${days} ngày qua` : `từ ${dm(p.since)} đến ${dm(p.until)}`;
+  const move = p.delta ? `từ ${plainNf(p.value - p.delta)} ${p.delta > 0 ? "lên" : "xuống"} ${plainNf(p.value)}` : `không đổi, vẫn là ${plainNf(p.value)}`;
+  const cls = `delta ${deltaCls(p.delta)}`;
+  let rest = "";
+  if (metric === "total_views" && p.value === p.delta) {
+    rest = note("Bắt đầu từ lần quét video đầu tiên, chưa phải mức tăng.");
+  } else if (p.prev != null) {
+    const diff = p.delta - p.prev;
+    const verdict = Math.abs(diff) <= Math.abs(p.prev) * 0.1 ? "Ngang kỳ trước." : `${diff > 0 ? "Tốt" : "Kém"} hơn kỳ trước ${plainNf(Math.abs(diff))}.`;
+    rest = Charts.bars([{ label: `${days} ngày qua`, value: p.delta }, { label: `${days} ngày trước đó`, value: p.prev }], { fmt: signed }) + `<div>${verdict}</div>`;
+  } else if (p.partial) {
+    rest = note(`Mới theo dõi từ ${dm(p.since)} nên chưa có kỳ trước để so.`);
+  } else if (days) {
+    rest = note(`Chưa đủ số liệu ${days} ngày trước đó để so.`);
+  }
+  return `<div class="period"><div class="period-now"><b class="${cls}">${signed(p.delta)}</b> ` +
+    (p.pct != null ? `<span class="${cls}">${pctText(p.pct)}</span> ` : "") +
+    `<span class="muted">${when}, ${move}</span></div>${rest}</div>`;
+}
+
 async function renderOverview() {
+  const again = () => {
+    clearTimeout(ovTimer);
+    if (currentTab === "overview") ovTimer = setTimeout(renderOverview, 30000);
+  };
   clearTimeout(ovTimer);
   const pane = $("#pane-overview");
   let o;
   try {
     o = await api("/api/overview");
   } catch (e) {
-    pane.innerHTML = `<div class="none-yet">Không tải được tổng quan: ${esc(e.message)}</div>`;
+    // Numbers already on screen stay; the next round tries again.
+    if (!pane.querySelector(".cards")) pane.innerHTML = `<div class="none-yet">Không tải được tổng quan: ${esc(e.message)}</div>`;
+    again();
     return;
   }
   if (currentTab !== "overview") return;
   stopCharts.splice(0).forEach((f) => f());
   const t = o.totals;
+  if (!t.channels) {
+    pane.innerHTML = `<div class="panel overview-empty"><b>Chưa có kênh nào để tổng hợp</b><p>Thêm kênh ở tab Kênh, số liệu sẽ hiện ở đây sau lần quét đầu tiên.</p><button class="btn primary" id="ovAdd">+ Thêm kênh</button></div>`;
+    $("#ovAdd").onclick = () => {
+      showTab("channels");
+      $("#input").focus();
+    };
+    again();
+    return;
+  }
   const card = (k, v, s = "", cls = "") => `<div class="card ${cls}"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
   const list = o.gainers[ovState.win][ovState.metric];
   const unit = ovState.metric === "followers" ? "follow" : "view";
-  const gainRows = list.length
-    ? `<table class="mini"><tr><th>#</th><th>Kênh</th><th class="r">${ovState.metric === "followers" ? "Follow" : "Tổng view"}</th><th class="r">+/−</th><th class="r">%</th><th></th></tr>` +
-      list.map((r, i) => `<tr><td class="muted">${i + 1}</td><td>${chLink(r)}</td><td class="r">${plainNf(r.value)}</td>` +
-        `<td class="r"><span class="delta ${r.delta > 0 ? "up" : r.delta < 0 ? "down" : ""}">${r.delta > 0 ? "+" : r.delta < 0 ? "−" : ""}${plainNf(Math.abs(r.delta))}</span></td>` +
-        `<td class="r muted">${r.pct != null ? (r.pct > 0 ? "+" : "") + String(r.pct).replace(".", ",") + "%" : "–"}</td><td class="muted">${r.partial ? "mới theo dõi" : ""}</td></tr>`).join("") +
-      "</table>"
-    : `<div class="none-yet">Chưa đủ lịch sử: cần ít nhất hai lần cập nhật cách nhau để tính mức tăng ${unit}.</div>`;
+  const moveTable = (rows) => {
+    const prev = rows.some((r) => r.prev != null);
+    return `<table class="mini"><tr><th>#</th><th>Kênh</th><th class="r">${ovState.metric === "followers" ? "Follow" : "Tổng view"}</th><th class="r">Kỳ này</th>${prev ? '<th class="r">Kỳ trước</th>' : ""}<th class="r">%</th><th></th></tr>` +
+      rows.map((r, i) => `<tr><td class="muted">${i + 1}</td><td>${chLink(r)}</td><td class="r">${plainNf(r.value)}</td>` +
+        `<td class="r"><span class="delta ${deltaCls(r.delta)}">${signed(r.delta)}</span></td>` +
+        (prev ? `<td class="r muted">${r.prev != null ? signed(r.prev) : "–"}</td>` : "") +
+        `<td class="r">${r.pct != null ? `<span class="delta ${deltaCls(r.pct)}">${pctText(r.pct)}</span>` : "–"}</td>` +
+        `<td class="muted">${r.partial ? "mới theo dõi" : r.exact ? "" : "từ " + dm(r.since)}</td></tr>`).join("") +
+      "</table>";
+  };
+  const growing = list.filter((r) => r.delta > 0);
+  const falling = o.losers[ovState.win][ovState.metric];
+  const gainRows = (growing.length
+    ? moveTable(growing)
+    : `<div class="none-yet">${list.length ? "Không có kênh nào tăng trong kỳ này." : `Chưa đủ lịch sử: cần ít nhất hai lần cập nhật cách nhau để tính mức tăng ${unit}.`}</div>`) +
+    (falling.length ? `<h4 class="sub-h">Đang giảm</h4>${moveTable(falling)}` : "");
+  const week = (field) => {
+    const w = o.week[field];
+    if (w.delta == null) return "chưa đủ số liệu 7 ngày";
+    return `<span class="delta ${deltaCls(w.delta)}">${signed(w.delta)}</span> trong 7 ngày<br>` +
+      (w.prev != null ? `7 ngày trước: ${signed(w.prev)}` : "chưa có 7 ngày trước để so") +
+      (w.counted < w.channels ? ` · ${w.counted}/${w.channels} kênh` : "");
+  };
+  const from = o.generated_at - 30 * 86400;
+  const recent = o.series.filter((p) => p.ts >= from);
+  const before = o.series.filter((p) => p.ts < from).pop();
+  if (before) recent.unshift({ ...before, ts: from });   // the totals the 30 days started with
+  const sum = (key) => {
+    if (recent.length < 2) return "";
+    const first = recent[0][key], diff = recent[recent.length - 1][key] - first;
+    return `<div class="chart-sum"><span class="delta">${signed(diff)}${first ? ` (${pctText(Math.round((diff / first) * 1000) / 10)})` : ""}</span> ${before ? "trong 30 ngày qua" : "từ " + dm(recent[0].ts)}</div>`;
+  };
   const miniList = (rows, empty, extra) =>
     rows.length
       ? '<table class="mini">' + rows.map((c) => `<tr><td>${chLink(c)}</td><td class="muted clip" title="${esc(extra(c))}">${esc(extra(c))}</td></tr>`).join("") + "</table>"
@@ -87,18 +158,18 @@ async function renderOverview() {
 
   pane.innerHTML =
     `<div class="cards">` +
+    (t.errors ? card("Kênh lỗi", plainNf(t.errors), o.errors.slice(0, 2).map(chLink).join(", ") + (t.errors > 2 ? ` và ${t.errors - 2} kênh khác` : ""), "warn") : "") +
     card("Kênh", plainNf(t.channels), t.working ? `${t.working} đang chờ/quét` : "") +
-    card("Follow", plainNf(t.followers)) +
-    card("Lượt thích", plainNf(t.likes)) +
-    card("Tổng view (đã quét)", plainNf(t.total_views), `${plainNf(t.videos)} video`) +
+    card("Follow", plainNf(t.followers), week("followers")) +
+    card("Lượt thích", plainNf(t.likes), week("likes")) +
+    card("Tổng view (đã quét)", plainNf(t.total_views), `${plainNf(t.videos)} video<br>${week("total_views")}`) +
     card("Video 7 ngày qua", plainNf(t.posts_7d)) +
-    (t.errors ? card("Kênh lỗi", plainNf(t.errors), "", "warn") : "") +
     (t.interrupted ? card("Bị dừng giữa chừng", plainNf(t.interrupted), "", "warn") : "") +
     (t.stale ? card("Lâu chưa cập nhật", plainNf(t.stale), "quá 3 ngày") : "") +
     `</div>` +
     `<div class="grid2">` +
-    `<div class="panel"><h4>Tổng follow theo thời gian</h4><div id="ovFollowers"></div></div>` +
-    `<div class="panel"><h4>Tổng view theo thời gian</h4><div id="ovViews"></div></div>` +
+    `<div class="panel"><h4>Tổng follow · 30 ngày qua</h4>${sum("followers")}<div id="ovFollowers"></div><div class="muted">Kênh mới thêm được tính từ số liệu đầu tiên, nên không tạo bước nhảy.</div></div>` +
+    `<div class="panel"><h4>Tổng view · 30 ngày qua</h4>${sum("total_views")}<div id="ovViews"></div></div>` +
     `</div>` +
     `<div class="panel"><h4>Tăng nhanh nhất <span class="spacer"></span>` +
     seg([["d1", "24 giờ"], ["d7", "7 ngày"], ["d30", "30 ngày"]], ovState.win, "win") + " " +
@@ -110,13 +181,13 @@ async function renderOverview() {
     `</div>` +
     `<div class="panel"><h4>Video nổi bật 30 ngày qua</h4>${videos}</div>`;
 
-  const series = (key) => [{ name: "", points: o.series.map((p) => [p.ts, p[key]]) }];
-  stopCharts.push(Charts.line($("#ovFollowers"), series("followers"), { fmt: plainNf, label: "Tổng follow" }));
-  stopCharts.push(Charts.line($("#ovViews"), series("total_views"), { fmt: plainNf, label: "Tổng view" }));
+  const series = (key) => [{ name: "", points: recent.map((p) => [p.ts, p[key]]) }];
+  stopCharts.push(Charts.line($("#ovFollowers"), series("followers"), { fmt: plainNf, label: "Tổng follow", from, to: o.generated_at }));
+  stopCharts.push(Charts.line($("#ovViews"), series("total_views"), { fmt: plainNf, label: "Tổng view", from, to: o.generated_at }));
   $("#ovUpdateStale")?.addEventListener("click", () => {
     refresh(o.stale.map((c) => ({ username: c.username })), { mode: "quick" });
   });
-  if (currentTab === "overview") ovTimer = setTimeout(renderOverview, 30000);
+  again();
 }
 
 $("#pane-overview").addEventListener("click", (e) => {
@@ -144,7 +215,9 @@ async function pollAlerts(render = false) {
     badge.textContent = a.unread > 99 ? "99+" : a.unread;
     if (alertState.seen !== null && a.unread > alertState.unread) {
       const n = a.unread - alertState.unread;
-      toast(`${n} cảnh báo mới`, "", { ms: 6000, action: { label: "Xem", fn: () => showTab("alerts") } });
+      const first = a.alerts.find((x) => !x.read);
+      const text = first ? alertText(first.text) + (n > 1 ? ` · và ${n - 1} cảnh báo khác` : "") : `${n} cảnh báo mới`;
+      toast(text, "", { ms: 8000, action: { label: "Xem", fn: () => showTab("alerts") } });
     }
     alertState = { unread: a.unread, seen: true };
     if (render || currentTab === "alerts") paintAlerts(a);
@@ -161,6 +234,31 @@ function alertDay(ts) {
   return days === 0 ? "Hôm nay" : days === 1 ? "Hôm qua" : fmtDate(ts);
 }
 
+// Alerts stored by older versions have a decimal point.
+const alertText = (text) => text.replace(/(\d)\.(\d)(?=[%×])/g, "$1,$2");
+
+// Second line of an alert, as HTML; "" when nothing is known about the channel.
+function alertContext(x) {
+  const c = rowOf(x.username) || {}, s = sparks[x.username], parts = [];
+  if (c.followers != null) parts.push(`Hiện ${plainNf(c.followers)} follow`);
+  if (x.kind === "followers" && s && s[0] > 0) {
+    // The sparkline reloads less often than the channel list, so the current count is the end point. Its first point is
+    // the first scan inside the window, which can be much newer than 30 days when scans were missed.
+    const pct = ((c.followers ?? s[s.length - 1]) / s[0] - 1) * 100;
+    const since = c.added_at && Date.now() / 1000 - c.added_at < 30 * 86400 ? "từ khi theo dõi" : "từ lần quét đầu trong 30 ngày qua";
+    parts.push(`${since} ${pct > 0 ? "+" : pct < 0 ? "−" : ""}${Math.abs(pct).toFixed(1).replace(".", ",")}%`);
+  }
+  if (x.kind === "viral" || x.kind === "new_video") {
+    if (c.avg_views) parts.push(`trung bình ${plainNf(c.avg_views)} view/video`);
+    // shortcut: finds the video by the start of its description; store the video id with the alert if titles turn out not to be unique
+    const title = x.kind === "viral" && /: (.+) — /.exec(x.text);
+    const q = title ? "&q=" + encodeURIComponent([...title[1]].slice(0, 30).join("").trim()) : "";
+    const href = `/videos?u=${encodeURIComponent(x.username)}${q}`;
+    parts.push(`<a class="alert-go" href="${esc(href)}" target="_blank" data-read="${x.id}">Xem video ↗</a>`);
+  }
+  return parts.join(" · ");
+}
+
 function paintAlerts(a) {
   lastAlerts = a;
   const pane = $("#pane-alerts");
@@ -173,9 +271,13 @@ function paintAlerts(a) {
     const d = alertDay(x.ts);
     const head = d !== day ? `<div class="alert-day">${d}</div>` : "";
     day = d;
-    const [ico, label] = ALERT_KINDS[x.kind] || ["•", ""];
-    return head + `<div class="alert-item ${x.read ? "" : "unread"}"><span class="alert-ico k-${esc(x.kind)}" title="${label}" aria-hidden="true">${ico}</span>` +
-      `<span><a href="#" data-open="${esc(x.username)}" data-id="${x.id}">${esc(x.text)}</a></span><span class="t">${fmtAgo(x.ts)}</span></div>`;
+    let [ico, label] = ALERT_KINDS[x.kind] || ["•", ""], dir = "";
+    if (x.kind === "followers") [ico, dir] = x.text.includes(" giảm ") ? ["▼", "down"] : ["▲", "up"];
+    const text = esc(alertText(x.text)).replace(/^(@[\w.]+)/, "<b>$1</b>");
+    const context = alertContext(x);
+    return head + `<div class="alert-item ${x.read ? "" : "unread"}"><span class="alert-ico k-${esc(x.kind)} ${dir}" title="${label}" aria-hidden="true">${ico}</span>` +
+      `<div>${x.read ? "" : '<span class="sr-only">Chưa đọc. </span>'}<a href="#" data-open="${esc(x.username)}" data-id="${x.id}">${text}</a>` +
+      `${context ? `<div class="alert-sub">${context}</div>` : ""}</div><span class="t">${fmtAgo(x.ts)}</span></div>`;
   }).join("");
   pane.innerHTML =
     `<div class="panel"><h4>Cảnh báo <span class="spacer"></span>` +
@@ -195,6 +297,12 @@ async function renderAlerts() {
 }
 
 $("#pane-alerts").addEventListener("click", async (e) => {
+  const read = e.target.closest("[data-read]"); // the link itself still opens the video
+  if (read) {
+    await api("/api/alerts/read", { ids: [Number(read.dataset.read)] });
+    await pollAlerts(true);
+    return;
+  }
   const open = e.target.closest("[data-open]");
   const kind = e.target.closest("[data-kind]");
   if (open) {
@@ -251,22 +359,37 @@ function closeDrawer() {
 $("#drawerShade").addEventListener("click", closeDrawer);
 
 async function paintDrawer() {
-  const u = dr.username;
+  const u = dr.username, days = dr.days;
   const el = $("#drawer");
   const c = rowOf(u) || { username: u };
-  el.innerHTML = `<div class="none-yet">Đang tải…</div>`;
+  const outdated = () => dr.username !== u || dr.days !== days;
+  if (el.dataset.user !== u) el.innerHTML = `<div class="none-yet">Đang tải…</div>`;   // another range: the old one stays meanwhile
   let hist, ins;
   try {
     [hist, ins] = await Promise.all([
-      api(`/api/channels/${encodeURIComponent(u)}/history?days=${dr.days}`),
+      api(`/api/channels/${encodeURIComponent(u)}/history?days=${days}`),
       api(`/api/channels/${encodeURIComponent(u)}/insights`),
     ]);
   } catch (e) {
+    if (outdated()) return;
+    delete el.dataset.user;
     el.innerHTML = `<div class="none-yet">Không tải được: ${esc(e.message)}</div><button class="btn" id="drClose">Đóng</button>`;
     $("#drClose").onclick = closeDrawer;
     return;
   }
-  if (dr.username !== u) return;
+  if (outdated()) return;
+  const now = Math.floor(Date.now() / 1000);
+  const pts = hist.points.filter((p) => p[dr.metric] != null).map((p) => [p.ts, p[dr.metric]]);
+  const recorded = pts.length;
+  let period = null;
+  if (days) {
+    period = hist.periods[dr.metric];
+    // The line starts at the value the period started with.
+    if (period && !period.partial) pts.unshift([now - days * 86400, period.value - period.delta]);
+  } else if (recorded > 1) {
+    const [since, first] = pts[0], [until, value] = pts[recorded - 1];
+    period = { delta: value - first, pct: first ? Math.round(((value - first) / first) * 1000) / 10 : null, since, until, value, exact: false, partial: false, prev: null };
+  }
   const tile = (k, v, s = "") => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
   let insight = "";
   if (ins.empty) {
@@ -298,13 +421,14 @@ async function paintDrawer() {
       `</div>` +
       `<div class="panel"><h4>Top 5 video</h4>${ins.top.map((v) => `<div class="top-video">${v.cover ? `<img class="cover" src="${esc(v.cover)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.visibility='hidden'">` : "<span></span>"}<div><div class="desc" title="${esc(v.description)}"><a href="https://www.tiktok.com/@${esc(c.unique_id || u)}/video/${esc(v.id)}" target="_blank">${esc(v.description || "(không có mô tả)")}</a></div><div class="meta">${fmtDate(v.create_time)} · tim ${plainNf(v.digg)} · bình luận ${plainNf(v.comment)}</div></div><b>${plainNf(v.play)}</b></div>`).join("")}</div>`;
   }
+  const focused = el.contains(document.activeElement) ? document.activeElement.dataset : {};
   el.innerHTML =
     `<div class="drawer-head">` +
     (c.avatar ? `<img class="avatar" src="${esc(c.avatar)}" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<span class="avatar ph"></span>') +
     `<div><h3>${esc(displayName(c))}${c.verified ? ' <span class="tick">✔</span>' : ""}</h3><div class="sub">${esc(c.nickname || "")}${c.group_name ? " · " + esc(c.group_name) : ""}</div></div>` +
     `<span class="spacer" style="flex:1"></span><button class="icon-btn" id="drClose" aria-label="Đóng" title="Đóng (Esc)">✕</button></div>` +
     `<div class="stat-tiles">` +
-    tile("Follow", plainNf(c.followers), c.d_followers ? (c.d_followers > 0 ? "+" : "−") + plainNf(Math.abs(c.d_followers)) : "") +
+    tile("Follow", plainNf(c.followers), c.d_followers ? `<span class="delta ${deltaCls(c.d_followers)}">${signed(c.d_followers)}</span> so với lần trước` : "") +
     tile("Lượt thích", plainNf(c.likes)) +
     tile("Video", plainNf(c.video_count), `${plainNf(c.scanned || 0)} đã quét`) +
     tile("Tổng view", plainNf(c.total_views)) +
@@ -312,7 +436,7 @@ async function paintDrawer() {
     `<div class="panel"><h4>Lịch sử <span class="spacer"></span>` +
     seg([["followers", "Follow"], ["likes", "Tim"], ["total_views", "View"], ["video_count", "Video"]], dr.metric, "dmetric") + " " +
     seg([[7, "7 ngày"], [30, "30 ngày"], [90, "90 ngày"], [0, "Tất cả"]], dr.days, "ddays") +
-    `</h4><div id="drChart"></div><div class="muted" style="margin-top:4px">${hist.points.length} lần ghi nhận${hist.points.length < 2 ? " – cần cập nhật thêm để vẽ biểu đồ" : ""}.</div></div>` +
+    `</h4>${periodHtml(period, days, dr.metric, c.total_views != null, c.updated_at)}<div id="drChart"></div><div class="muted" style="margin-top:4px">${recorded} lần ghi nhận.</div></div>` +
     insight +
     `<div class="scan-opts">` +
     `<button class="btn" id="drVideos">▤ Danh sách video</button>` +
@@ -320,14 +444,17 @@ async function paintDrawer() {
     `<button class="btn" id="drCsv">⬇ Lịch sử CSV</button>` +
     `<a class="btn" href="https://www.tiktok.com/@${esc(c.unique_id || u)}" target="_blank" rel="noopener" style="text-decoration:none">↗ Mở TikTok</a>` +
     `</div>`;
+  el.dataset.user = u;
   dr.stop?.();
-  dr.stop = Charts.line($("#drChart"), [{ name: METRIC_LABEL[dr.metric], points: hist.points.map((p) => [p.ts, p[dr.metric]]) }],
-    { fmt: plainNf, label: `Lịch sử ${METRIC_LABEL[dr.metric]}`, height: 200 });
+  dr.stop = Charts.line($("#drChart"), [{ name: METRIC_LABEL[dr.metric], points: pts }],
+    { fmt: plainNf, label: `Lịch sử ${METRIC_LABEL[dr.metric]}`, height: 200, from: days ? now - days * 86400 : undefined, to: now });
   $("#drClose").onclick = closeDrawer;
   $("#drVideos").onclick = () => openUrls([`${location.origin}/videos?u=${encodeURIComponent(u)}`]);
   $("#drQuick").onclick = () => refresh([{ username: u }], { mode: "quick" });
   $("#drCsv").onclick = () => (location.href = `/api/export/history/${encodeURIComponent(u)}.csv`);
-  el.focus?.();
+  const again = focused.ddays ? `[data-ddays="${focused.ddays}"]` : focused.dmetric ? `[data-dmetric="${focused.dmetric}"]` : "";
+  if (again) el.querySelector(again).focus({ preventScroll: true });
+  else el.focus?.();
 }
 
 $("#drawer").addEventListener("click", (e) => {
@@ -352,7 +479,11 @@ $("#drawer").addEventListener("keydown", (e) => {
 const cmp = { users: [], metric: "followers", days: 30, pct: false, stop: null };
 
 function openCompare(sel) {
-  cmp.users = sel.slice(0, 6).map((c) => c.username);
+  const chosen = sel.slice(0, 6);
+  cmp.users = chosen.map((c) => c.username);
+  // Next to a channel many times its size a small one is a flat line, so compare growth instead of values.
+  const f = chosen.map((c) => c.followers).filter((n) => n > 0);
+  cmp.pct = f.length > 1 && Math.max(...f) > 5 * Math.min(...f);
   $("#cmpTitle").textContent = `So sánh ${cmp.users.length} kênh`;
   $("#dlgCompare").showModal();
   paintCompare();
@@ -370,7 +501,7 @@ async function paintCompare() {
     return;
   }
   const names = cmp.users.filter((u) => data.series[u]);
-  const toPct = (pts) => (pts.length && pts[0][1] ? pts.map((p) => [p[0], (p[1] / pts[0][1] - 1) * 100]) : pts.map((p) => [p[0], 0]));
+  const toPct = (pts) => (pts.length && pts[0][1] ? pts.map((p) => [p[0], (p[1] / pts[0][1] - 1) * 100]) : []); // from 0 there is no percentage
   const series = names.map((u, i) => ({
     name: displayName(rowOf(u) || { username: u }),
     points: cmp.pct ? toPct(data.series[u]) : data.series[u],
@@ -379,15 +510,24 @@ async function paintCompare() {
   }));
   cmp.stop?.();
   const pctFmt = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1).replace(".", ",") + "%";
-  cmp.stop = Charts.line($("#cmpChart"), series, { fmt: cmp.pct ? pctFmt : plainNf, axisFmt: cmp.pct ? (v) => `${String(v).replace(".", ",")}%` : undefined, height: 280, label: "So sánh kênh" });
+  const now = Date.now() / 1000;
+  cmp.stop = Charts.line($("#cmpChart"), series, {
+    fmt: cmp.pct ? pctFmt : plainNf, axisFmt: cmp.pct ? (v) => `${String(v).replace(".", ",")}%` : undefined, height: 280, label: "So sánh kênh",
+    fraction: cmp.pct, from: cmp.days ? now - cmp.days * 86400 : undefined, to: now,
+  });
   $("#cmpLegend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("");
+  // Only the table is sorted: a channel keeps its colour and its place in the legend.
+  const rows = names.map((u, i) => {
+    const p = data.series[u], a = p[0]?.[1], b = p[p.length - 1]?.[1];
+    const d = p.length > 1 ? b - a : null;
+    return { s: series[i], a, b, d, pct: d !== null && a ? (d / a) * 100 : null, partial: (data.partial || []).includes(u) };
+  }).sort((x, y) => (y.pct ?? -Infinity) - (x.pct ?? -Infinity) || 0);
   $("#cmpTable").innerHTML =
-    '<table class="mini"><tr><th>Kênh</th><th class="r">Hiện tại</th><th class="r">Đầu kỳ</th><th class="r">Thay đổi</th><th class="r">%</th></tr>' +
-    series.map((s) => {
-      const p = s.raw;
-      if (!p.length) return `<tr><td>${esc(s.name)}</td><td class="r" colspan="4">–</td></tr>`;
-      const a = p[0][1], b = p[p.length - 1][1], d = b - a;
-      return `<tr><td><i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:${s.color}"></i>${esc(s.name)}</td><td class="r">${plainNf(b)}</td><td class="r">${plainNf(a)}</td><td class="r"><span class="delta ${d >= 0 ? "up" : "down"}">${d > 0 ? "+" : d < 0 ? "−" : ""}${plainNf(Math.abs(d))}</span></td><td class="r">${a ? ((d / a) * 100).toFixed(1).replace(".", ",") + "%" : "–"}</td></tr>`;
+    '<table class="mini"><tr><th>Kênh</th><th class="r">Hiện tại</th><th class="r">Đầu kỳ</th><th class="r">Thay đổi</th><th class="r">%</th><th></th></tr>' +
+    rows.map(({ s, a, b, d, pct, partial }) => {
+      if (!s.raw.length) return `<tr><td>${esc(s.name)}</td><td class="r" colspan="4">–</td><td></td></tr>`;
+      const change = d === null ? "–" : `<span class="delta ${d > 0 ? "up" : d < 0 ? "down" : ""}">${d > 0 ? "+" : d < 0 ? "−" : ""}${plainNf(Math.abs(d))}</span>`;
+      return `<tr><td><i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:${s.color}"></i>${esc(s.name)}</td><td class="r">${plainNf(b)}</td><td class="r">${plainNf(a)}</td><td class="r">${change}</td><td class="r">${pct === null ? "–" : pctFmt(pct)}</td><td class="note">${partial ? "mới theo dõi" : ""}</td></tr>`;
     }).join("") + "</table>";
 }
 $("#dlgCompare").addEventListener("click", (e) => {

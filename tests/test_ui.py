@@ -301,6 +301,46 @@ class UiTest(unittest.TestCase):
         p.keyboard.press("Escape")
         p.wait_for_function("!document.querySelector('#drawer').classList.contains('on')")
 
+    def test_drawer_and_overview_compare_with_the_previous_period(self):
+        p = self.page
+        self.open_home()
+        p.click('#table tbody tr:has-text("Alpha")')
+        p.keyboard.press("Space")
+        p.wait_for_selector("#drChart svg path.ln")
+        p.click('#drawer [data-ddays="7"]')
+        p.wait_for_selector('#drawer [data-ddays="7"].on')
+        text = p.locator("#drawer .period").inner_text()
+        for part in ("+869", "7 ngày trước đó", "Ngang kỳ trước"):
+            self.assertIn(part, text)
+        self.assertEqual(p.locator("#drawer .period .bar-row").count(), 2)
+        self.assertEqual(p.evaluate("document.activeElement.dataset.ddays"), "7")   # the keyboard keeps its place
+        p.keyboard.press("Escape")
+        p.wait_for_function("!document.querySelector('#drawer').classList.contains('on')")
+        p.click('.tab[data-tab="overview"]')
+        p.wait_for_selector("#pane-overview .cards")
+        self.assertIn("7 ngày trước", p.locator("#pane-overview .cards").inner_text())
+
+        def gap(route):   # no scan around day 30: the older total is the start
+            body = route.fetch().json()
+            body["series"] = [{"ts": body["generated_at"] - d * 86400, "followers": f, "total_views": f}
+                              for d, f in ((31, 1000), (10, 5000), (0, 5200))]
+            route.fulfill(json=body)
+
+        p.route("**/api/overview", gap)
+        p.evaluate("renderOverview()")
+        p.wait_for_function("document.querySelector('#pane-overview .chart-sum').textContent.includes('+4.200')")
+        p.unroute("**/api/overview")
+
+        def no_channels(route):
+            body = route.fetch().json()
+            body["totals"]["channels"] = 0
+            route.fulfill(json=body)
+
+        p.route("**/api/overview", no_channels)
+        p.evaluate("renderOverview()")
+        p.wait_for_selector("#pane-overview .overview-empty")
+        self.assertEqual(p.locator("#pane-overview .cards").count(), 0)
+
     def test_delete_has_undo_and_really_deletes_otherwise(self):
         p = self.page
         self.open_home()
@@ -392,6 +432,57 @@ class UiTest(unittest.TestCase):
         self.assertTrue(p.locator("#cmpChart text.axis", has_text="%").count())
         self.shot("compare")
         p.click("#cmpClose")
+
+    def test_chart_axis_labels_are_unique_and_never_negative(self):
+        p = self.page
+        self.open_home()
+        for lo, hi in ([5, 6], [6, 6], [0, 0], [2449100, 2450000], [318400, 319836], [9090, 9110], [31440000, 31505000]):
+            with self.subTest(lo=lo, hi=hi):
+                labels = p.evaluate("([lo, hi]) => Charts.ticks(lo, hi)", [lo, hi])
+                self.assertEqual(len(labels), len(set(labels)), labels)
+                self.assertFalse([x for x in labels if x.startswith("-")], labels)
+                self.assertLessEqual(len(labels), 7)
+        self.assertEqual(p.evaluate("Charts.ticks(8400, 12000)"), ["8K", "9K", "10K", "11K", "12K"])
+        self.assertLessEqual(max(map(len, p.evaluate("Charts.ticks(0, 0.8, true)"))), 5)
+        # the time axis: over years in a narrow panel, over several days, within a day, and two scans a few seconds apart
+        for span, width in ((1094 * DAY, 350), (3 * DAY, 900), (20 * 3600, 900), (5, 900)):
+            with self.subTest(span=span):
+                labels = p.evaluate("""([to, span, width]) => {
+                    const el = document.body.appendChild(document.createElement('div'));
+                    el.style.width = width + 'px';
+                    Charts.line(el, [{ name: 'x', points: [[to - span, 1], [to, 2]] }], { height: 220 })();
+                    const out = [...el.querySelectorAll('text.axis')].filter((t) => t.getAttribute('y') === '213').map((t) => t.textContent);
+                    el.remove();
+                    return out;
+                }""", [NOW, span, width])
+                self.assertTrue(labels)
+                self.assertFalse([a for a, b in zip(labels, labels[1:]) if a == b], labels)
+
+    def test_compare_opens_on_the_percent_scale_for_channels_of_different_size(self):
+        p = self.page
+        self.open_home()
+        p.click('#table tbody tr:has-text("Alpha")')
+        p.click('#table tbody tr:has-text("Beta")', modifiers=["Control"])
+        p.click('#table tbody tr:has-text("Beta")', button="right", modifiers=["Control"])
+        p.click('.ctx-item:has-text("So sánh")')
+        p.wait_for_selector("#cmpChart svg path.ln")
+        self.assertEqual(p.locator("#cmpMode .on").inner_text(), "% thay đổi")
+        self.assertTrue(p.locator("#cmpChart text.axis", has_text="%").count())
+        p.click("[data-cp='0']")
+        p.wait_for_function("![...document.querySelectorAll('#cmpChart text.axis')].some((t) => t.textContent.includes('%'))")
+        self.assertEqual(p.locator("#cmpMode .on").inner_text(), "Giá trị")
+        p.click("#cmpClose")
+
+    def test_chart_switches_fit_a_narrow_window(self):
+        p = self.page
+        p.set_viewport_size({"width": 390, "height": 844})
+        self.open_home()
+        p.evaluate("openDrawer('alpha')")
+        p.wait_for_selector("#drChart svg path.ln")
+        p.wait_for_timeout(350)  # the drawer slides in
+        for button in ("[data-ddays='0']", "[data-dmetric='video_count']"):
+            box = p.locator(f"#drawer {button}").bounding_box()
+            self.assertLessEqual(box["x"] + box["width"], 390, button)
 
     def test_import_dialog_and_views(self):
         p = self.page
@@ -744,13 +835,52 @@ class UiTest(unittest.TestCase):
         try:
             self.open_home()
             p.click('.tab[data-tab="alerts"]')
-            p.click('.alert-item.unread a:has-text("@Beta tăng 9.0%")')
+            p.click('.alert-item.unread a:has-text("@Beta tăng 9,0%")')
             p.wait_for_selector("#drawer.on")
             p.wait_for_function("!document.querySelector('.alert-item.unread a[data-open=\"beta\"]')")
             self.assertFalse(any(not a["read"] for a in insights.list_alerts()["alerts"] if a["username"] == "beta"))
         finally:
             with self.db._conn() as c:  # leave the seeded alerts as the other tests expect them
                 c.execute("DELETE FROM alerts WHERE text=?", ("@Beta tăng 9.0% follow",))
+
+    def test_alerts_say_direction_context_and_lead_to_the_video(self):
+        p = self.page
+        answer = {"alerts": [], "unread": 0}
+        p.route("**/api/alerts?limit=100", lambda route: route.fulfill(json=answer))
+        self.open_home()
+        p.wait_for_selector("#table svg.spark")
+        p.wait_for_function("alertState.seen")
+        texts = [("viral", "@Alpha có video đang nổi: 🔥 Video số 7 — 64.000 view, gấp 3.1× trung vị"),
+                 ("followers", "@Alpha giảm 6.5% follow (1.000 → 935)"),
+                 ("followers", "@Alpha tăng 12.0% follow (1.000 → 1.120)")]
+        answer["alerts"] = [{"id": 900 - i, "username": "alpha", "kind": kind, "text": text, "ts": NOW - i, "read": 0}
+                            for i, (kind, text) in enumerate(texts)]
+        answer["unread"] = 3
+        p.evaluate("pollAlerts()")
+        toast = p.locator(".toast").inner_text()
+        self.assertIn("🔥 Video số 7 — 64.000 view, gấp 3,1× trung vị", toast)
+        self.assertIn("và 2 cảnh báo khác", toast)
+        p.click('.tab[data-tab="alerts"]')
+        down = p.locator(".alert-item", has=p.locator(".alert-ico.down"))
+        self.assertEqual(down.locator(".alert-ico").inner_text(), "▼")
+        self.assertIn("6,5%", down.inner_text())
+        sub = p.locator(".alert-item", has=p.locator(".alert-ico.up")).locator(".alert-sub").inner_text()
+        self.assertIn("Hiện 12.000 follow", sub)
+        self.assertIn("+42,9%", sub)
+        # A scan newer than the sparkline: both parts of the line use the current count.
+        sub = p.evaluate("""() => {
+          Object.assign(rowOf("alpha"), { followers: 6000, added_at: 1 });
+          return alertContext({ id: 1, username: "alpha", kind: "followers", text: "" });
+        }""")
+        self.assertEqual(sub, "Hiện 6.000 follow · từ lần quét đầu trong 30 ngày qua −28,6%")
+        go = p.locator("a.alert-go")
+        self.assertIn("/videos?u=alpha&q=%F0%9F%94%A5", go.get_attribute("href"))
+        # The link opens the video list in its own tab and marks only its alert as read.
+        with p.expect_request("**/api/alerts/read") as req, self.ctx.expect_page() as opened:
+            go.click()
+        self.assertEqual(req.value.post_data_json, {"ids": [900]})
+        self.assertIn("/videos?u=alpha", opened.value.url)
+        self.assertFalse(p.locator("#drawer.on").count())
 
     def test_viral_alert_setting_is_saved(self):
         p = self.page

@@ -63,6 +63,20 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(insights.compare(["a"], "nope")["metric"], "followers")
         self.assertEqual(insights.compare(["a"], "total_views", now=NOW)["series"]["a"], [[NOW - 100, 5]])
 
+    def test_compare_starts_from_the_last_value_before_the_window(self):
+        import insights
+
+        db = _fresh_db("compare-start")
+        db.add_channels(["a", "b"])
+        _snap(db, "a", NOW - 10 * DAY, 100)
+        _snap(db, "a", NOW - DAY, 130)
+        _snap(db, "b", NOW - 2 * DAY, 10)
+        out = insights.compare(["a", "b"], days=7, now=NOW)
+        self.assertEqual(out["series"]["a"], [[NOW - 7 * DAY, 100], [NOW - DAY, 130]])
+        self.assertEqual(out["series"]["b"], [[NOW - 2 * DAY, 10]])
+        self.assertEqual(out["partial"], ["b"])
+        self.assertEqual(insights.compare(["a", "b"], now=NOW)["partial"], [])
+
 
 class SparklineTest(unittest.TestCase):
     def test_one_query_for_all_channels_and_skips_single_points(self):
@@ -160,7 +174,7 @@ class OverviewTest(unittest.TestCase):
         _snap(db, "b", NOW - 2 * DAY, 10)
         _snap(db, "a", NOW - 1 * DAY, 150)
         s = self.insights.overview(now=NOW)["series"]
-        self.assertEqual([p["followers"] for p in s], [100, 110, 160])
+        self.assertEqual([p["followers"] for p in s], [110, 110, 160])   # b counts from its first number
 
     def test_series_points_carry_the_local_day_of_their_snapshots(self):
         db = _fresh_db("overview-local-days")
@@ -187,6 +201,72 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(o["totals"]["channels"], 0)
         self.assertEqual(o["series"], [])
         self.assertEqual(o["gainers"]["d7"], {"followers": [], "views": []})
+
+    def test_period_has_the_previous_period_only_when_the_history_allows_it(self):
+        def period(*snaps, field="followers"):
+            rows = [{"ts": int(NOW - days * DAY), field: value} for days, value in snaps]
+            return self.insights._period(rows, NOW, 7, field)
+
+        full = period((14.5, 100), (7.5, 120), (1 / 24, 150))
+        self.assertEqual((full["delta"], full["prev"], full["exact"], full["partial"]), (28, 21, True, False))   # both cut to 7 days
+        self.assertEqual(full["until"], NOW - 3600)
+        young = period((3, 100), (1, 120))
+        self.assertEqual((young["partial"], young["exact"], young["prev"]), (True, False, None))
+        for snaps in (((30, 100), (1 / 24, 150)), ((14.5, 100), (7.5, 120), (5, 150))):   # old baseline, old latest
+            p = period(*snaps)
+            self.assertEqual((p["partial"], p["exact"], p["prev"]), (False, False, None))
+        first_scan = period((14.5, 0), (7.5, 1000), (1 / 24, 1050), field="total_views")
+        self.assertEqual((first_scan["delta"], first_scan["prev"]), (50, None))
+        self.assertIsNone(period((1, 100)))
+
+    def test_constant_growth_is_equal_in_both_periods_with_irregular_scans(self):
+        hour = 3600
+        def period(hours, days, per_hour):
+            rows = [{"ts": NOW - h * hour, "followers": 10_000 - h * per_hour} for h in hours]
+            return self.insights._period(rows, NOW, days, "followers")
+        daily = period([24 * d - 1 for d in range(20, 0, -1)] + [0], 7, 4)   # every day at 09:00, today at 08:00
+        self.assertEqual((daily["delta"], daily["prev"]), (672, 672))
+        day = period([48, 36, 0], 1, 4)
+        self.assertEqual((day["delta"], day["prev"]), (96, 96))
+
+    def test_week_totals_use_the_same_channels_in_both_periods(self):
+        db = _fresh_db("overview-week")
+        db.add_channels(["full", "young"])
+        for days, followers, likes, views in ((14.5, 100, 10, 1000), (7.5, 120, 15, 1500), (0.1, 150, 25, 1700)):
+            _snap(db, "full", int(NOW - days * DAY), followers, likes=likes, views=views)
+        _snap(db, "young", NOW - 2 * DAY, 1000)
+        _snap(db, "young", NOW - 100, 9000)
+        week = self.insights.overview(now=NOW)["week"]
+        self.assertEqual(week["followers"], {"delta": 28, "prev": 21, "counted": 1, "channels": 2})
+        self.assertEqual(week["likes"], {"delta": 9, "prev": 6, "counted": 1, "channels": 2})
+        self.assertEqual(week["total_views"], {"delta": 189, "prev": 482, "counted": 1, "channels": 2})
+
+    def test_falling_channels_are_listed_even_with_many_gainers(self):
+        db = _fresh_db("overview-losers")
+        up = [f"up{i}" for i in range(11)]
+        db.add_channels(up + ["falling"])
+        for name in up:
+            _snap(db, name, NOW - 7 * DAY, 100)
+            _snap(db, name, NOW - 100, 200)
+        _snap(db, "falling", NOW - 7 * DAY, 100)
+        _snap(db, "falling", NOW - 100, 60)
+        o = self.insights.overview(now=NOW)
+        self.assertEqual([(r["username"], r["delta"]) for r in o["losers"]["d7"]["followers"]], [("falling", -40)])
+        self.assertNotIn("falling", [r["username"] for r in o["gainers"]["d7"]["followers"]])
+
+    def test_history_endpoint_adds_the_periods(self):
+        client, db = _client("api-periods")
+        db.add_channels(["demo"])
+        now = int(time.time())
+        for days, followers in ((14.5, 100), (7.5, 120), (0.1, 150)):
+            _snap(db, "demo", int(now - days * DAY), followers)
+        week = client.get("/api/channels/demo/history?days=7").json()
+        self.assertEqual(set(week["periods"]), {"followers", "likes", "video_count", "total_views"})
+        self.assertEqual((week["periods"]["followers"]["delta"], week["periods"]["followers"]["prev"]), (28, 21))
+        self.assertEqual([p["followers"] for p in week["points"]], [150])
+        everything = client.get("/api/channels/demo/history?days=0").json()
+        self.assertIsNone(everything["periods"])
+        self.assertEqual([p["followers"] for p in everything["points"]], [100, 120, 150])
 
 
 class ChannelInsightsTest(unittest.TestCase):
@@ -292,7 +372,7 @@ class AlertsTest(unittest.TestCase):
                                 _video("b", create_time=int(time.time()) - 60, description="video mới")], full=False)
         kinds = {a["kind"]: a["text"] for a in insights.check_alerts("demo")}
         self.assertIn("followers", kinds)
-        self.assertIn("tăng 10.0% follow", kinds["followers"])
+        self.assertIn("tăng 10,0% follow", kinds["followers"])
         self.assertIn("1.000 → 1.100", kinds["followers"])
         self.assertIn("1 video mới: video mới", kinds["new_video"])
         listing = insights.list_alerts()
@@ -313,12 +393,13 @@ class AlertsTest(unittest.TestCase):
         db.finish_scan("demo", base + [_video("hot", create_time=now - 3600, play=1500, description="clip hot")],
                        full=False)
         time.sleep(1.1)
-        db.finish_scan("demo", base + [_video("hot", create_time=now - 3600, play=50000, description="clip hot")],
+        db.finish_scan("demo", base + [_video("hot", create_time=now - 3600, play=50000, description="clip hot\nline two")],
                        full=False)
         made = insights.check_alerts("demo")
         self.assertEqual([a["kind"] for a in made], ["viral"])
-        self.assertIn("clip hot", made[0]["text"])
+        self.assertIn(": clip hot — ", made[0]["text"])  # one line, so the link can find it in the raw description
         self.assertIn("50.000 view", made[0]["text"])
+        self.assertIn("50,0× trung vị", made[0]["text"])
         # Already above the bar on the previous scan: no repeat.
         time.sleep(1.1)
         db.finish_scan("demo", base + [_video("hot", create_time=now - 3600, play=60000)], full=False)

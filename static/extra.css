@@ -2,15 +2,16 @@
 
 :root {
   --c1: #fe2c55;
-  --c2: #25c2c9;
+  --c2: #0f8f96;
   --c3: #7b61ff;
-  --c4: #f5a524;
+  --c4: #b36b00;
   --c5: #128a4a;
   --c6: #1877f2;
   --focus: #2f6fed;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    --c2: #25c2c9;
     --c3: #9b87ff;
     --c4: #ffbe4d;
     --c5: #3ccf7d;
@@ -28,7 +29,7 @@
   --bg: #121418; --panel: #1a1d22; --text: #e6e8eb; --muted: #9aa1ab; --border: #2b2f36;
   --row-hover: #20242a; --sel: #233556; --sel-border: #3d5d97; --up: #3ccf7d; --down: #ff7e7e;
   --head: #1e2127; --shadow: 0 6px 24px rgba(0, 0, 0, 0.5); color-scheme: dark;
-  --c3: #9b87ff; --c4: #ffbe4d; --c5: #3ccf7d; --c6: #5ea1ff; --focus: #6aa0ff;
+  --c2: #25c2c9; --c3: #9b87ff; --c4: #ffbe4d; --c5: #3ccf7d; --c6: #5ea1ff; --focus: #6aa0ff;
 }
 
 /* accessibility */
@@ -144,6 +145,14 @@ table.mini { width: 100%; border-collapse: collapse; }
 .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; font-size: 12.5px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
 
+/* charts on touch screens and narrow panels */
+.chart svg { touch-action: pan-y; }
+.panel h4 { flex-wrap: wrap; }
+.seg { flex: none; }
+.seg button { white-space: nowrap; }
+.mini .note { color: var(--muted); white-space: nowrap; }
+#cmpTable { overflow-x: auto; }
+
 .spark { vertical-align: middle; }
 .spark polyline { stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
 .spark.up polyline { stroke: var(--up); }
@@ -186,6 +195,21 @@ table.mini { width: 100%; border-collapse: collapse; }
 .top-video .desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .top-video .meta { color: var(--muted); font-size: 12px; }
 
+/* this period against the one before */
+.period { margin-bottom: 10px; }
+.period-now b { font-size: 20px; font-weight: 700; }
+.period .bars { margin: 8px 0 4px; }
+.period .bar-row { grid-template-columns: 112px 1fr 92px; }
+.period .bar-f { background: var(--c6); }
+.period .bar-row + .bar-row .bar-f:not(.neg) { background: var(--muted); }
+.bar-f.neg, .period .bar-f.neg { background: var(--down); }
+.chart-sum { font-size: 13px; margin-bottom: 4px; }
+.panel .sub-h { margin: 14px 0 6px; }
+.cards { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.overview-empty { text-align: center; padding: 32px 16px; }
+.overview-empty p { color: var(--muted); margin: 6px 0 12px; }
+.drawer:not(.on) { box-shadow: none; }
+
 /* command palette + help */
 .palette-shade { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 60; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
 .palette {
@@ -206,14 +230,21 @@ table.mini { width: 100%; border-collapse: collapse; }
 .alert-list { display: flex; flex-direction: column; }
 .alert-item { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--border); }
 .alert-item:last-child { border-bottom: 0; }
-.alert-item.unread { background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.alert-item.unread { background: color-mix(in srgb, var(--c6) 8%, var(--panel)); box-shadow: inset 3px 0 0 var(--c6); }
 .alert-item .t { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .alert-ico { text-align: center; }
-.alert-ico.k-followers { color: var(--c6); }
-.alert-ico.k-new_video { color: var(--up); }
+.alert-ico.up { color: var(--up); }
+.alert-ico.down { color: var(--down); }
+.alert-ico.k-new_video { color: var(--muted); }
 .alert-ico.k-viral { color: var(--c4); }
 .chips.alert-chips { padding: 0 0 10px; }
 .alert-day { padding: 12px 12px 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--border); }
+/* alert context and the toast that carries the alert text */
+.alert-item a[data-open] { text-decoration: none; }
+.alert-item a[data-open]:hover { text-decoration: underline; }
+.alert-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+#toasts { width: max-content; max-width: calc(100vw - 32px); }
+.toast { max-width: min(560px, 100%); }
 
 dialog.wide { width: min(860px, calc(100vw - 24px)); }
 dialog.settings { width: min(900px, calc(100vw - 24px)); max-height: calc(100vh - 32px); }
