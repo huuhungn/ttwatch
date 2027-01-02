@@ -232,7 +232,15 @@ dialog.settings .dlg-actions { position: sticky; bottom: -20px; margin: 12px -22
 .grid tbody td.col-stt { background: var(--panel); }
 #pane-channels .grid th[data-key="username"], #pane-channels .grid td.col-username { position: sticky; left: 44px; z-index: 1; }
 #pane-channels .grid th[data-key="username"] { z-index: 3; }
-#pane-channels .grid tbody td.col-username { background: var(--panel); box-shadow: 1px 0 0 var(--border); }
+.grid tbody td.col-username { background: var(--panel); box-shadow: 1px 0 0 var(--border); }
+/* channel table: state mark, highlight, deltas under the number */
+.mark { font-size: 12px; cursor: help; }
+.mark.err { color: var(--down); font-weight: 700; }
+.user-cell .spin { flex: none; }
+.hl { color: var(--muted); font-size: 12.5px; }
+.grid td.col-trend .delta, .grid td.col-trend .muted { font-size: 11.5px; margin-left: 4px; }
+#pane-channels .grid td.r .delta { display: block; line-height: 1.2; }
+body.dense #pane-channels .grid td.r .delta { display: inline; }
 
 .skip {
   position: absolute; left: 8px; top: -48px; background: var(--panel); border: 1px solid var(--focus);

@@ -151,11 +151,12 @@ const Charts = (() => {
     const v = (values || []).filter((x) => x !== null && x !== undefined);
     if (v.length < 2) return '<span class="muted">–</span>';
     const lo = Math.min(...v), hi = Math.max(...v);
-    const span = hi - lo || 1;
-    const pts = v.map((x, i) => `${((i / (v.length - 1)) * (w - 4) + 2).toFixed(1)},${(h - 3 - ((x - lo) / span) * (h - 6)).toFixed(1)}`);
-    const up = v[v.length - 1] >= v[0];
-    const flat = hi === lo;
-    const cls = flat ? "flat" : up ? "up" : "down";
+    const span = Math.max(hi - lo, Math.abs(hi) * 0.02) || 1; // a move under 2% must not fill the height
+    const mid = (hi + lo) / 2;
+    const pts = v.map((x, i) => `${((i / (v.length - 1)) * (w - 4) + 2).toFixed(1)},${(h / 2 - ((x - mid) / span) * (h - 6)).toFixed(1)}`);
+    const first = v[0], last = v[v.length - 1];
+    const flat = last === first || Math.abs(last - first) < Math.abs(first) * 0.005;
+    const cls = flat ? "flat" : last > first ? "up" : "down";
     return `<svg class="spark ${cls}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts.join(" ")}" fill="none"/></svg>`;
   }
 

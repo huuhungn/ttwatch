@@ -31,6 +31,62 @@ function statusBadge(c) {
   return '<span class="badge ok">✓ Xong</span>';
 }
 
+// Follower change over the trend line in percent, one decimal; null when there is nothing to compare.
+function trendPct(u) {
+  const s = sparks[u];
+  return s?.length > 1 && s[0] ? Math.round((s[s.length - 1] / s[0] - 1) * 1000) / 10 : null;
+}
+
+const pctLabel = (p) => `${p > 0 ? "+" : p < 0 ? "−" : ""}${nf.format(Math.abs(p))}%`;
+
+// Short form of the status for the pinned username cell, which stays visible when the table scrolls sideways.
+function stateMark(c) {
+  if (c.status === "running") return '<span class="spin" title="Đang quét"></span>';
+  if (c.status === "queued") return '<span class="mark muted" title="Đang chờ quét">◷</span>';
+  if (c.status !== "error") return "";
+  const hint = errorHint(c.message);
+  return `<span class="mark err" title="${esc((c.message || "Lỗi") + (hint ? "\n\n" + hint : ""))}">⚠<span class="sr-only">Lỗi</span></span>`;
+}
+
+// What a channel can lead the list in, most telling first: [value, label, text].
+const LEADS = [
+  [(c) => (c.followers >= 500 ? trendPct(c.username) : null), "Tăng nhanh nhất", pctLabel], // small channels jump by large percents
+  [(c) => c.er, "Tương tác cao nhất", (v) => v.toFixed(2).replace(".", ",") + "%"],
+  [(c) => c.top_views, "Video nhiều view nhất", Charts.full],
+  [(c) => c.posts_7d, "Đăng nhiều nhất", (v) => `${nf.format(v)} video/7 ngày`],
+];
+let leadCache = {};
+
+// The best value per LEADS entry, null when nobody stands out. Every row asks for it, so it is kept until the data changes.
+function leadMax() {
+  const rows = rowsNow();
+  if (leadCache.rows !== rows || leadCache.sparks !== sparks) {
+    const max = LEADS.map(([value]) => {
+      const v = rows.map(value).filter((x) => x != null);
+      const top = Math.max(...v);
+      return v.length > 1 && top > 0 && top > Math.min(...v) ? top : null;
+    });
+    leadCache = { rows, sparks, max };
+  }
+  return leadCache.max;
+}
+
+function highlight(c) {
+  const max = leadMax();
+  const i = LEADS.findIndex(([value], k) => max[k] !== null && value(c) === max[k]);
+  if (i >= 0) return `<span class="tag">${LEADS[i][1]} · ${LEADS[i][2](max[i])}</span>`;
+  const hl = (text) => `<span class="hl">${text}</span>`;
+  const daysAgo = (ts) => (Date.now() / 1000 - ts) / 86400;
+  if (c.last_post && daysAgo(c.last_post) > 14) return hl(`${nf.format(Math.floor(daysAgo(c.last_post)))} ngày chưa đăng`);
+  if (c.avg_views && c.top_views >= 3 * c.avg_views) return hl(`Video top gấp ${nf.format(Math.round((c.top_views / c.avg_views) * 10) / 10)}× trung bình`);
+  if (c.posts_7d > 0) return hl(`${nf.format(c.posts_7d)} video trong 7 ngày`);
+  const s = sparks[c.username];
+  if (!(s?.length > 1)) return '<span class="muted">–</span>';
+  const d = s[s.length - 1] - s[0];
+  if (!d) return hl("Follow không đổi");
+  return hl(`${d > 0 ? "+" : "−"}${nf.format(Math.abs(d))} follow ${daysAgo(c.added_at) < 30 ? "từ khi theo dõi" : "trong 30 ngày"}`);
+}
+
 const columns = [
   { key: "stt", label: "#", align: "r", nosort: true, fixed: true, render: (r, i) => `<span class="muted">${i + 1}</span>` },
   {
@@ -38,18 +94,23 @@ const columns = [
     get: (r) => (r.unique_id || r.username).toLowerCase(),
     render: (r) =>
       `<div class="user-cell">${r.avatar ? `<img class="avatar" src="${esc(r.avatar)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span class="avatar ph"></span>'}` +
-      `<a class="uname" href="${esc(tiktokUrl(r))}" target="_blank">@${esc(r.unique_id || r.username)}</a></div>`,
+      `<a class="uname" href="${esc(tiktokUrl(r))}" target="_blank">@${esc(r.unique_id || r.username)}</a>${stateMark(r)}</div>`,
   },
   { key: "nickname", label: "Tên kênh", render: (r) => `<span class="wrap-cell" style="display:inline-block;vertical-align:bottom">${esc(r.nickname) || '<span class="muted">–</span>'}</span>${r.verified ? '<span class="tick" title="Tick xanh">✔</span>' : ""}` },
   { key: "followers", label: "Follow", align: "r", title: "Số người theo dõi (kèm mức tăng so với lần cập nhật trước)", render: (r) => fmtNum(r.followers) + fmtDelta(r.d_followers) },
   {
-    key: "trend", label: "Xu hướng 30 ngày", title: "Biến động follow trong 30 ngày qua (sắp xếp theo mức tăng)",
-    get: (r) => { const v = sparks[r.username]; return v ? v[v.length - 1] - v[0] : null; },
-    render: (r) => Charts.spark(sparks[r.username]),
+    key: "trend", label: "Xu hướng 30 ngày", title: "Biến động follow trong 30 ngày qua (sắp xếp theo %)",
+    get: (r) => trendPct(r.username),
+    render: (r) => {
+      const p = trendPct(r.username);
+      const cls = Math.abs(p) < 0.5 ? "muted" : p > 0 ? "delta up" : "delta down";
+      return Charts.spark(sparks[r.username]) + (p === null ? "" : ` <span class="${cls}">${pctLabel(p)}</span>`);
+    },
   },
+  { key: "highlight", label: "Nổi bật", nosort: true, title: "Con số đáng chú ý nhất của kênh. Nhãn màu: kênh dẫn đầu danh sách ở chỉ số đó.", render: highlight },
   { key: "d_followers", label: "+Follow", align: "r", hidden: true, title: "Tăng follow so với lần cập nhật trước", render: (r) => fmtDelta(r.d_followers) || '<span class="muted">–</span>' },
-  { key: "likes", label: "Lượt thích", align: "r", title: "Tổng tim của kênh", render: (r) => fmtNum(r.likes) + fmtDelta(r.d_likes) },
-  { key: "total_views", label: "Tổng view", align: "r", title: "Tổng view của các video đã quét", render: (r) => fmtNum(r.total_views) + fmtDelta(r.d_views) },
+  { key: "likes", label: "Lượt thích", align: "r", title: "Tổng tim của kênh (kèm mức tăng so với lần cập nhật trước)", render: (r) => fmtNum(r.likes) + fmtDelta(r.d_likes) },
+  { key: "total_views", label: "Tổng view", align: "r", title: "Tổng view của các video đã quét (kèm mức tăng so với lần cập nhật trước)", render: (r) => fmtNum(r.total_views) + fmtDelta(r.d_views) },
   { key: "d_views", label: "+View", align: "r", hidden: true, title: "Tăng view so với lần cập nhật trước", render: (r) => fmtDelta(r.d_views) || '<span class="muted">–</span>' },
   {
     key: "video_count", label: "Số video", align: "r", title: "Số video đã quét / số video kênh",
@@ -78,7 +139,7 @@ const table = new DataTable({
   columns,
   rowKey: (r) => r.username,
   storageKey: "channels-table",
-  rowClass: (r) => (r.status === "error" && !r.updated_at ? "err" : ""),
+  rowClass: (r) => (r.status === "error" ? "err" : ""), // its numbers are old
   onOpen: (r) => openUrls([videosUrl(r)]),
   onContextMenu: (e, sel) => showMenu(e.clientX, e.clientY, sel),
   onSelectionChange: updateStatusbar,
