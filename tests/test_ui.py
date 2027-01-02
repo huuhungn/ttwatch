@@ -164,6 +164,31 @@ class UiTest(unittest.TestCase):
             r = p.request.get(f"{self.base}/static/empty-{name}.svg")
             self.assertEqual((r.status, r.headers["content-type"]), (200, "image/svg+xml"))
 
+    def test_a_number_that_changed_since_the_last_poll_glows(self):
+        p = self.page
+        changes = {}
+
+        def channels(route):
+            data = route.fetch().json()
+            for c in data["channels"]:
+                c.update(changes.get(c["username"], {}))
+            route.fulfill(json=data)
+
+        p.route("**/api/channels", channels)
+        self.open_home()
+        glowing = "[...document.querySelectorAll('.glow-up, .glow-down')].map(e => e.className.match(/col-\\w+|glow-\\w+/g).join(' ')).sort()"
+        self.assertEqual(p.evaluate(glowing), [])
+        changes.update({"alpha": {"followers": 12345}, "beta": {"likes": 1}, "gamma": {"followers": None}})
+        p.evaluate("load()")
+        p.wait_for_selector(".glow-up")
+        self.assertEqual(p.evaluate(glowing), ["col-followers glow-up", "col-likes glow-down"])
+        self.assertIn("12.345", p.locator(".glow-up").inner_text())
+        changes["gamma"] = {"followers": 60}  # unknown before, so there is no change to show
+        p.evaluate("load()")
+        p.wait_for_function("!document.querySelector('.glow-up, .glow-down')")
+        p.click("#table th[data-key=followers]")
+        self.assertEqual(p.evaluate(glowing), [])
+
     def test_overview_and_alerts_tabs(self):
         p = self.page
         self.open_home()
