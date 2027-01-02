@@ -263,7 +263,8 @@ def _need_channel(username):
 @app.get("/api/channels/{username}/history")
 def channel_history(username: str, days: int = 0):
     _need_channel(username)
-    return {"points": insights.history(username, days or None)}
+    return {"points": insights.history(username, days or None),
+            "periods": insights.periods(username, days) if days else None}
 
 
 @app.get("/api/channels/{username}/insights")

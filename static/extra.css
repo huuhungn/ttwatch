@@ -195,6 +195,21 @@ table.mini { width: 100%; border-collapse: collapse; }
 .top-video .desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .top-video .meta { color: var(--muted); font-size: 12px; }
 
+/* this period against the one before */
+.period { margin-bottom: 10px; }
+.period-now b { font-size: 20px; font-weight: 700; }
+.period .bars { margin: 8px 0 4px; }
+.period .bar-row { grid-template-columns: 112px 1fr 92px; }
+.period .bar-f { background: var(--c6); }
+.period .bar-row + .bar-row .bar-f:not(.neg) { background: var(--muted); }
+.bar-f.neg, .period .bar-f.neg { background: var(--down); }
+.chart-sum { font-size: 13px; margin-bottom: 4px; }
+.panel .sub-h { margin: 14px 0 6px; }
+.cards { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.overview-empty { text-align: center; padding: 32px 16px; }
+.overview-empty p { color: var(--muted); margin: 6px 0 12px; }
+.drawer:not(.on) { box-shadow: none; }
+
 /* command palette + help */
 .palette-shade { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 60; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
 .palette {

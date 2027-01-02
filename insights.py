@@ -111,6 +111,47 @@ def _delta_at(rows, cutoff, field):
             "pct": round(delta / base[field] * 100, 1) if base[field] else None}
 
 
+def _value_at(rows, ts, field, slack):
+    """`field` at `ts`, on the straight line between the snapshots around it; None without a fresh one before it."""
+    rows = [r for r in rows if r[field] is not None]
+    a = next((r for r in reversed(rows) if r["ts"] <= ts), None)
+    if a is None or ts - a["ts"] > slack or (field == "total_views" and not a[field]):
+        return None   # 0 views: the videos were not read yet, the first full scan is not growth
+    b = next((r for r in rows if r["ts"] > ts), a)
+    return round(a[field] + (b[field] - a[field]) * (ts - a["ts"]) / ((b["ts"] - a["ts"]) or 1))
+
+
+def _period(rows, now, days, field):
+    """_delta_at for the last `days`, plus `prev`: the change over the same number of days before that.
+
+    `exact` is False when the numbers do not really cover the period (young channel, old baseline, no fresh snapshot);
+    `prev` is None whenever a comparison would not be fair.
+    """
+    cut = now - days * DAY
+    cur = _delta_at(rows, cut, field)
+    if cur is None:
+        return None
+    slack = max(DAY // 2, days * DAY // 5)
+    until = max(r["ts"] for r in rows if r[field] is not None)
+    exact = not cur["partial"] and cut - cur["since"] <= slack and now - until <= slack
+    prev = None
+    if exact:
+        # Scans are irregular: both periods are cut to the same length, or the longer one would look faster.
+        start = until - days * DAY
+        mid, old = (_value_at(rows, t, field, slack) for t in (start, start - days * DAY))
+        if mid is not None and old is not None:
+            delta, prev = cur["value"] - mid, mid - old
+            cur.update(delta=delta, pct=round(delta / mid * 100, 1) if mid else None)
+    return {**cur, "until": until, "exact": exact, "prev": prev}
+
+
+def periods(username, days, now=None):
+    """{metric: _period} of one channel, from its whole history."""
+    now = int(now or time.time())
+    rows = history(username, None, now, limit=None)
+    return {m: _period(rows, now, days, m) for m in METRICS}
+
+
 def overview(now=None, stale_days=3, top=10):
     now = int(now or time.time())
     channels = db.list_channels()
@@ -155,31 +196,49 @@ def overview(now=None, stale_days=3, top=10):
                 "avatar": ch["avatar"], "followers": ch["followers"], "updated_at": ch["updated_at"],
                 "status": ch["status"], "message": ch["message"]}
 
-    gainers = {}
+    gainers, losers = {}, {}
     for label, days in (("d1", 1), ("d7", 7), ("d30", 30)):
         by_followers, by_views = [], []
         for ch in channels:
             rows = snaps.get(ch["username"], [])
-            f = _delta_at(rows, now - days * DAY, "followers")
-            v = _delta_at(rows, now - days * DAY, "total_views")
+            f = _period(rows, now, days, "followers")
+            v = _period(rows, now, days, "total_views")
             if f is not None:
                 by_followers.append({**brief(ch), **f})
-            if v is not None:
+            if v is not None and v["value"] != v["delta"]:   # from 0 views: a first full scan, not growth
                 by_views.append({**brief(ch), **v})
         by_followers.sort(key=lambda r: r["delta"], reverse=True)
         by_views.sort(key=lambda r: r["delta"], reverse=True)
         gainers[label] = {"followers": by_followers[:top], "views": by_views[:top]}
+        losers[label] = {"followers": [r for r in reversed(by_followers) if r["delta"] < 0][:5],
+                         "views": [r for r in reversed(by_views) if r["delta"] < 0][:5]}
+
+    # Totals of the last 7 days and the 7 days before: both sums cover the same channels.
+    week = {}
+    for field in ("followers", "likes", "total_views"):
+        got = [_period(snaps.get(ch["username"], []), now, 7, field) for ch in channels]
+        got = [p for p in got if p and not p["partial"]
+               and not (field == "total_views" and p["value"] == p["delta"])]   # from 0 views: a first full scan
+        both = [p for p in got if p["prev"] is not None]
+        use = both or [p for p in got if p["exact"]]
+        week[field] = {"delta": sum(p["delta"] for p in use) if use else None,
+                       "prev": sum(p["prev"] for p in both) if both else None,
+                       "counted": len(use), "channels": len(channels)}
 
     # Daily follower/view totals: each channel contributes its end-of-day snapshot, carried forward until a new one appears.
+    # Before its first snapshot a channel counts with its first known numbers, so adding one does not look like growth.
     series = []
     last_value = {}
     per_day = {}
     for user, rows in snaps.items():
-        views = None
+        views = next((r["total_views"] for r in rows if r["total_views"] is not None), 0)
+        last_value[user] = {"followers": next((r["followers"] for r in rows if r["followers"] is not None), 0),
+                            "total_views": views}
         for r in rows:
             views = views if r["total_views"] is None else r["total_views"]
             r = {**r, "total_views": views}   # an unknown total is carried forward too, or the sum would drop
-            per_day.setdefault(min(_day_end(r["ts"]), now), {})[user] = r   # today is not over yet
+            day = min(_day_end(max(r["ts"], now - 31 * DAY)), now)   # today is not over yet
+            per_day.setdefault(day, {})[user] = r
     for d in sorted(per_day):
         for user, r in per_day[d].items():
             last_value[user] = r
@@ -204,6 +263,8 @@ def overview(now=None, stale_days=3, top=10):
     return {
         "totals": totals,
         "gainers": gainers,
+        "losers": losers,
+        "week": week,
         "stale": [brief(ch) for ch in stale[:top]],
         "errors": [brief(ch) for ch in errors[:20]],
         "interrupted": [brief(ch) for ch in interrupted[:50]],
