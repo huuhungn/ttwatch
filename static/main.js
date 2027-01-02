@@ -61,8 +61,9 @@ let leadCache = {};
 function leadMax() {
   const rows = rowsNow();
   if (leadCache.rows !== rows || leadCache.sparks !== sparks) {
+    const tracked = rows.filter((c) => c.status !== "error"); // the numbers of a broken channel are old
     const max = LEADS.map(([value]) => {
-      const v = rows.map(value).filter((x) => x != null);
+      const v = tracked.map(value).filter((x) => x != null);
       const top = Math.max(...v);
       return v.length > 1 && top > 0 && top > Math.min(...v) ? top : null;
     });
@@ -73,18 +74,21 @@ function leadMax() {
 
 function highlight(c) {
   const max = leadMax();
-  const i = LEADS.findIndex(([value], k) => max[k] !== null && value(c) === max[k]);
+  const i = c.status === "error" ? -1 : LEADS.findIndex(([value], k) => max[k] !== null && value(c) === max[k]);
   if (i >= 0) return `<span class="tag">${LEADS[i][1]} · ${LEADS[i][2](max[i])}</span>`;
   const hl = (text) => `<span class="hl">${text}</span>`;
   const daysAgo = (ts) => (Date.now() / 1000 - ts) / 86400;
-  if (c.last_post && daysAgo(c.last_post) > 14) return hl(`${nf.format(Math.floor(daysAgo(c.last_post)))} ngày chưa đăng`);
+  // last_post is the newest video the tool has read, so it says nothing when the list was not read lately.
+  const read = c.status !== "error" && !c.private && daysAgo(c.updated_at) < 3;
+  if (read && c.last_post && daysAgo(c.last_post) > 14) return hl(`${nf.format(Math.floor(daysAgo(c.last_post)))} ngày chưa đăng`);
   if (c.avg_views && c.top_views >= 3 * c.avg_views) return hl(`Video top gấp ${nf.format(Math.round((c.top_views / c.avg_views) * 10) / 10)}× trung bình`);
   if (c.posts_7d > 0) return hl(`${nf.format(c.posts_7d)} video trong 7 ngày`);
   const s = sparks[c.username];
   if (!(s?.length > 1)) return '<span class="muted">–</span>';
   const d = s[s.length - 1] - s[0];
   if (!d) return hl("Follow không đổi");
-  return hl(`${d > 0 ? "+" : "−"}${nf.format(Math.abs(d))} follow ${daysAgo(c.added_at) < 30 ? "từ khi theo dõi" : "trong 30 ngày"}`);
+  // "gần đây": with a gap between scans the first point can be much younger than 30 days, and sparks has no dates.
+  return hl(`${d > 0 ? "+" : "−"}${nf.format(Math.abs(d))} follow ${daysAgo(c.added_at) < 30 ? "từ khi theo dõi" : "gần đây"}`);
 }
 
 const columns = [
@@ -99,7 +103,7 @@ const columns = [
   { key: "nickname", label: "Tên kênh", render: (r) => `<span class="wrap-cell" style="display:inline-block;vertical-align:bottom">${esc(r.nickname) || '<span class="muted">–</span>'}</span>${r.verified ? '<span class="tick" title="Tick xanh">✔</span>' : ""}` },
   { key: "followers", label: "Follow", align: "r", title: "Số người theo dõi (kèm mức tăng so với lần cập nhật trước)", render: (r) => fmtNum(r.followers) + fmtDelta(r.d_followers) },
   {
-    key: "trend", label: "Xu hướng 30 ngày", title: "Biến động follow trong 30 ngày qua (sắp xếp theo %)",
+    key: "trend", label: "Xu hướng 30 ngày", title: "Biến động follow từ lần quét đầu tiên trong 30 ngày qua (sắp xếp theo %)",
     get: (r) => trendPct(r.username),
     render: (r) => {
       const p = trendPct(r.username);

@@ -164,7 +164,33 @@ class UiTest(unittest.TestCase):
         self.assertIn("Tăng nhanh nhất · +10%", first)
         self.assertIn("Tăng nhanh nhất · +10%", second)
         self.assertNotIn("Tăng nhanh nhất", third)
-        self.assertIn("+20 follow", third)
+        self.assertIn("+20 follow gần đây", third)
+
+    def test_highlight_makes_no_claim_from_old_numbers(self):
+        p = self.page
+        self.open_home()
+        p.wait_for_selector("#table svg.spark")
+        silent, unread, private, broken, healthy, slow = p.evaluate("""() => {
+            const ago = (days) => Math.floor(Date.now() / 1000) - days * 86400;
+            const row = (username, more) => ({ username, followers: 1000, status: "done", added_at: ago(60), updated_at: ago(0), ...more });
+            window.channelRows = [
+                row("silent", { last_post: ago(20) }),
+                row("unread", { last_post: ago(20), updated_at: ago(20) }),
+                row("private", { last_post: ago(20), private: 1 }),
+                row("broken", { last_post: ago(20), status: "error" }),
+                row("healthy"),
+                row("slow"),
+            ];
+            sparks = { broken: [1000, 1400], healthy: [1000, 1120], slow: [1000, 1010] };
+            return channelRows.map(highlight);
+        }""")
+        self.assertIn("20 ngày chưa đăng", silent)
+        for html in (unread, private, broken):
+            self.assertNotIn("chưa đăng", html)
+        self.assertNotIn("Tăng nhanh nhất", broken)
+        self.assertIn("+400 follow", broken)
+        self.assertIn("Tăng nhanh nhất · +12%", healthy)
+        self.assertNotIn("Tăng nhanh nhất", slow)
 
     def test_overview_and_alerts_tabs(self):
         p = self.page
