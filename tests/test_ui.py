@@ -591,6 +591,20 @@ class UiTest(unittest.TestCase):
         p.wait_for_timeout(2500)
         self.assertEqual(p.locator("#btnDismissRun").count(), 0)
 
+    def test_tables_keep_a_usable_height_in_a_small_window(self):
+        p = self.page
+        for width, height in ((390, 844), (1000, 420)):
+            p.set_viewport_size({"width": width, "height": height})
+            for path in ("/", "/videos?u=alpha"):
+                with self.subTest(path=path, width=width):
+                    p.goto(self.base + path)
+                    p.wait_for_selector("#table tbody tr")
+                    self.assertGreaterEqual(p.locator("#table").bounding_box()["height"], 250)
+                    # the page scrolls far enough to show the whole table
+                    p.evaluate("document.querySelector('#table').scrollIntoView({block: 'end'})")
+                    box = p.locator("#table").bounding_box()
+                    self.assertLessEqual(box["y"] + box["height"], height + 1)
+
     def test_scan_pace_setting_is_saved(self):
         p = self.page
         self.open_home()
