@@ -613,13 +613,46 @@ class UiTest(unittest.TestCase):
         try:
             self.open_home()
             p.click('.tab[data-tab="alerts"]')
-            p.click('.alert-item.unread a:has-text("@Beta tăng 9.0%")')
+            p.click('.alert-item.unread a:has-text("@Beta tăng 9,0%")')
             p.wait_for_selector("#drawer.on")
             p.wait_for_function("!document.querySelector('.alert-item.unread a[data-open=\"beta\"]')")
             self.assertFalse(any(not a["read"] for a in insights.list_alerts()["alerts"] if a["username"] == "beta"))
         finally:
             with self.db._conn() as c:  # leave the seeded alerts as the other tests expect them
                 c.execute("DELETE FROM alerts WHERE text=?", ("@Beta tăng 9.0% follow",))
+
+    def test_alerts_say_direction_context_and_lead_to_the_video(self):
+        p = self.page
+        answer = {"alerts": [], "unread": 0}
+        p.route("**/api/alerts?limit=100", lambda route: route.fulfill(json=answer))
+        self.open_home()
+        p.wait_for_selector("#table svg.spark")
+        p.wait_for_function("alertState.seen")
+        texts = [("viral", "@Alpha có video đang nổi: 🔥 Video số 7 — 64.000 view, gấp 3.1× trung vị"),
+                 ("followers", "@Alpha giảm 6.5% follow (1.000 → 935)"),
+                 ("followers", "@Alpha tăng 12.0% follow (1.000 → 1.120)")]
+        answer["alerts"] = [{"id": 900 - i, "username": "alpha", "kind": kind, "text": text, "ts": NOW - i, "read": 0}
+                            for i, (kind, text) in enumerate(texts)]
+        answer["unread"] = 3
+        p.evaluate("pollAlerts()")
+        toast = p.locator(".toast").inner_text()
+        self.assertIn("🔥 Video số 7 — 64.000 view, gấp 3,1× trung vị", toast)
+        self.assertIn("và 2 cảnh báo khác", toast)
+        p.click('.tab[data-tab="alerts"]')
+        down = p.locator(".alert-item", has=p.locator(".alert-ico.down"))
+        self.assertEqual(down.locator(".alert-ico").inner_text(), "▼")
+        self.assertIn("6,5%", down.inner_text())
+        sub = p.locator(".alert-item", has=p.locator(".alert-ico.up")).locator(".alert-sub").inner_text()
+        self.assertIn("Hiện 12.000 follow", sub)
+        self.assertIn("+42,9%", sub)
+        go = p.locator("a.alert-go")
+        self.assertIn("/videos?u=alpha&q=%F0%9F%94%A5", go.get_attribute("href"))
+        # The link opens the video list in its own tab and marks only its alert as read.
+        with p.expect_request("**/api/alerts/read") as req, self.ctx.expect_page() as opened:
+            go.click()
+        self.assertEqual(req.value.post_data_json, {"ids": [900]})
+        self.assertIn("/videos?u=alpha", opened.value.url)
+        self.assertFalse(p.locator("#drawer.on").count())
 
     def test_viral_alert_setting_is_saved(self):
         p = self.page

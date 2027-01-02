@@ -292,7 +292,7 @@ class AlertsTest(unittest.TestCase):
                                 _video("b", create_time=int(time.time()) - 60, description="video mới")], full=False)
         kinds = {a["kind"]: a["text"] for a in insights.check_alerts("demo")}
         self.assertIn("followers", kinds)
-        self.assertIn("tăng 10.0% follow", kinds["followers"])
+        self.assertIn("tăng 10,0% follow", kinds["followers"])
         self.assertIn("1.000 → 1.100", kinds["followers"])
         self.assertIn("1 video mới: video mới", kinds["new_video"])
         listing = insights.list_alerts()
@@ -319,6 +319,7 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual([a["kind"] for a in made], ["viral"])
         self.assertIn("clip hot", made[0]["text"])
         self.assertIn("50.000 view", made[0]["text"])
+        self.assertIn("50,0× trung vị", made[0]["text"])
         # Already above the bar on the previous scan: no repeat.
         time.sleep(1.1)
         db.finish_scan("demo", base + [_video("hot", create_time=now - 3600, play=60000)], full=False)

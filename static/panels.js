@@ -144,7 +144,9 @@ async function pollAlerts(render = false) {
     badge.textContent = a.unread > 99 ? "99+" : a.unread;
     if (alertState.seen !== null && a.unread > alertState.unread) {
       const n = a.unread - alertState.unread;
-      toast(`${n} cảnh báo mới`, "", { ms: 6000, action: { label: "Xem", fn: () => showTab("alerts") } });
+      const first = a.alerts.find((x) => !x.read);
+      const text = first ? alertText(first.text) + (n > 1 ? ` · và ${n - 1} cảnh báo khác` : "") : `${n} cảnh báo mới`;
+      toast(text, "", { ms: 8000, action: { label: "Xem", fn: () => showTab("alerts") } });
     }
     alertState = { unread: a.unread, seen: true };
     if (render || currentTab === "alerts") paintAlerts(a);
@@ -161,6 +163,29 @@ function alertDay(ts) {
   return days === 0 ? "Hôm nay" : days === 1 ? "Hôm qua" : fmtDate(ts);
 }
 
+// Alerts stored by older versions have a decimal point.
+const alertText = (text) => text.replace(/(\d)\.(\d)(?=[%×])/g, "$1,$2");
+
+// Second line of an alert, as HTML; "" when nothing is known about the channel.
+function alertContext(x) {
+  const c = rowOf(x.username) || {}, s = sparks[x.username], parts = [];
+  if (c.followers != null) parts.push(`Hiện ${plainNf(c.followers)} follow`);
+  if (x.kind === "followers" && s && s[0] > 0) {
+    const pct = (s[s.length - 1] / s[0] - 1) * 100;
+    const since = c.added_at && Date.now() / 1000 - c.added_at < 30 * 86400 ? "từ khi theo dõi" : "30 ngày qua";
+    parts.push(`${since} ${pct > 0 ? "+" : pct < 0 ? "−" : ""}${Math.abs(pct).toFixed(1).replace(".", ",")}%`);
+  }
+  if (x.kind === "viral" || x.kind === "new_video") {
+    if (c.avg_views) parts.push(`trung bình ${plainNf(c.avg_views)} view/video`);
+    // shortcut: finds the video by the start of its description; store the video id with the alert if titles turn out not to be unique
+    const title = x.kind === "viral" && /: (.+) — /.exec(x.text);
+    const q = title ? "&q=" + encodeURIComponent([...title[1]].slice(0, 30).join("").trim()) : "";
+    const href = `/videos?u=${encodeURIComponent(x.username)}${q}`;
+    parts.push(`<a class="alert-go" href="${esc(href)}" target="_blank" data-read="${x.id}">Xem video ↗</a>`);
+  }
+  return parts.join(" · ");
+}
+
 function paintAlerts(a) {
   lastAlerts = a;
   const pane = $("#pane-alerts");
@@ -173,9 +198,13 @@ function paintAlerts(a) {
     const d = alertDay(x.ts);
     const head = d !== day ? `<div class="alert-day">${d}</div>` : "";
     day = d;
-    const [ico, label] = ALERT_KINDS[x.kind] || ["•", ""];
-    return head + `<div class="alert-item ${x.read ? "" : "unread"}"><span class="alert-ico k-${esc(x.kind)}" title="${label}" aria-hidden="true">${ico}</span>` +
-      `<span><a href="#" data-open="${esc(x.username)}" data-id="${x.id}">${esc(x.text)}</a></span><span class="t">${fmtAgo(x.ts)}</span></div>`;
+    let [ico, label] = ALERT_KINDS[x.kind] || ["•", ""], dir = "";
+    if (x.kind === "followers") [ico, dir] = x.text.includes(" giảm ") ? ["▼", "down"] : ["▲", "up"];
+    const text = esc(alertText(x.text)).replace(/^(@[\w.]+)/, "<b>$1</b>");
+    const context = alertContext(x);
+    return head + `<div class="alert-item ${x.read ? "" : "unread"}"><span class="alert-ico k-${esc(x.kind)} ${dir}" title="${label}" aria-hidden="true">${ico}</span>` +
+      `<div>${x.read ? "" : '<span class="sr-only">Chưa đọc. </span>'}<a href="#" data-open="${esc(x.username)}" data-id="${x.id}">${text}</a>` +
+      `${context ? `<div class="alert-sub">${context}</div>` : ""}</div><span class="t">${fmtAgo(x.ts)}</span></div>`;
   }).join("");
   pane.innerHTML =
     `<div class="panel"><h4>Cảnh báo <span class="spacer"></span>` +
@@ -195,6 +224,12 @@ async function renderAlerts() {
 }
 
 $("#pane-alerts").addEventListener("click", async (e) => {
+  const read = e.target.closest("[data-read]"); // the link itself still opens the video
+  if (read) {
+    await api("/api/alerts/read", { ids: [Number(read.dataset.read)] });
+    await pollAlerts(true);
+    return;
+  }
   const open = e.target.closest("[data-open]");
   const kind = e.target.closest("[data-kind]");
   if (open) {
