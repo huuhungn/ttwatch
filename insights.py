@@ -61,13 +61,26 @@ def sparklines(days=30, points=24, now=None):
 def compare(usernames, metric="followers", days=None, now=None):
     if metric not in METRICS:
         metric = "followers"
-    series = {}
+    now = int(now or time.time())
+    series, partial = {}, []
     for u in usernames[:8]:
         key = u.lower()
         if not db.channel_exists(key):
             continue
-        series[key] = [[r["ts"], r[metric]] for r in history(key, days, now) if r[metric] is not None]
-    return {"metric": metric, "series": series}
+        points = [[r["ts"], r[metric]] for r in history(key, days, now) if r[metric] is not None]
+        if days:
+            # Start from the last value before the window, like the overview, so both show the same change.
+            cutoff = now - int(days) * DAY
+            with db._lock, db._conn() as c:
+                before = c.execute(
+                    f"SELECT {metric} FROM snapshots WHERE username=? AND ts < ? AND {metric} IS NOT NULL"
+                    " ORDER BY ts DESC, id DESC LIMIT 1", (key, cutoff)).fetchone()
+            if before:
+                points.insert(0, [cutoff, before[0]])
+            elif points:
+                partial.append(key)
+        series[key] = points
+    return {"metric": metric, "series": series, "partial": partial}
 
 
 # ---------------------------------------------------------------- overview

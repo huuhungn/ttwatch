@@ -276,6 +276,57 @@ class UiTest(unittest.TestCase):
         self.shot("compare")
         p.click("#cmpClose")
 
+    def test_chart_axis_labels_are_unique_and_never_negative(self):
+        p = self.page
+        self.open_home()
+        for lo, hi in ([5, 6], [6, 6], [0, 0], [2449100, 2450000], [318400, 319836], [9090, 9110], [31440000, 31505000]):
+            with self.subTest(lo=lo, hi=hi):
+                labels = p.evaluate("([lo, hi]) => Charts.ticks(lo, hi)", [lo, hi])
+                self.assertEqual(len(labels), len(set(labels)), labels)
+                self.assertFalse([x for x in labels if x.startswith("-")], labels)
+                self.assertLessEqual(len(labels), 7)
+        self.assertEqual(p.evaluate("Charts.ticks(8400, 12000)"), ["8K", "9K", "10K", "11K", "12K"])
+        self.assertLessEqual(max(map(len, p.evaluate("Charts.ticks(0, 0.8, true)"))), 5)
+        # the time axis: over several days, within a day, and two scans a few seconds apart
+        for span in (3 * DAY, 20 * 3600, 5):
+            with self.subTest(span=span):
+                labels = p.evaluate("""([to, span]) => {
+                    const el = document.body.appendChild(document.createElement('div'));
+                    el.style.width = '900px';
+                    Charts.line(el, [{ name: 'x', points: [[to - span, 1], [to, 2]] }], { height: 220 })();
+                    const out = [...el.querySelectorAll('text.axis')].filter((t) => t.getAttribute('y') === '213').map((t) => t.textContent);
+                    el.remove();
+                    return out;
+                }""", [NOW, span])
+                self.assertTrue(labels)
+                self.assertFalse([a for a, b in zip(labels, labels[1:]) if a == b], labels)
+
+    def test_compare_opens_on_the_percent_scale_for_channels_of_different_size(self):
+        p = self.page
+        self.open_home()
+        p.click('#table tbody tr:has-text("Alpha")')
+        p.click('#table tbody tr:has-text("Beta")', modifiers=["Control"])
+        p.click('#table tbody tr:has-text("Beta")', button="right", modifiers=["Control"])
+        p.click('.ctx-item:has-text("So sánh")')
+        p.wait_for_selector("#cmpChart svg path.ln")
+        self.assertEqual(p.locator("#cmpMode .on").inner_text(), "% thay đổi")
+        self.assertTrue(p.locator("#cmpChart text.axis", has_text="%").count())
+        p.click("[data-cp='0']")
+        p.wait_for_function("![...document.querySelectorAll('#cmpChart text.axis')].some((t) => t.textContent.includes('%'))")
+        self.assertEqual(p.locator("#cmpMode .on").inner_text(), "Giá trị")
+        p.click("#cmpClose")
+
+    def test_chart_switches_fit_a_narrow_window(self):
+        p = self.page
+        p.set_viewport_size({"width": 390, "height": 844})
+        self.open_home()
+        p.evaluate("openDrawer('alpha')")
+        p.wait_for_selector("#drChart svg path.ln")
+        p.wait_for_timeout(350)  # the drawer slides in
+        for button in ("[data-ddays='0']", "[data-dmetric='video_count']"):
+            box = p.locator(f"#drawer {button}").bounding_box()
+            self.assertLessEqual(box["x"] + box["width"], 390, button)
+
     def test_import_dialog_and_views(self):
         p = self.page
         self.open_home()

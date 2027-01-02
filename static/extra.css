@@ -2,15 +2,16 @@
 
 :root {
   --c1: #fe2c55;
-  --c2: #25c2c9;
+  --c2: #0f8f96;
   --c3: #7b61ff;
-  --c4: #f5a524;
+  --c4: #b36b00;
   --c5: #128a4a;
   --c6: #1877f2;
   --focus: #2f6fed;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    --c2: #25c2c9;
     --c3: #9b87ff;
     --c4: #ffbe4d;
     --c5: #3ccf7d;
@@ -28,7 +29,7 @@
   --bg: #121418; --panel: #1a1d22; --text: #e6e8eb; --muted: #9aa1ab; --border: #2b2f36;
   --row-hover: #20242a; --sel: #233556; --sel-border: #3d5d97; --up: #3ccf7d; --down: #ff7e7e;
   --head: #1e2127; --shadow: 0 6px 24px rgba(0, 0, 0, 0.5); color-scheme: dark;
-  --c3: #9b87ff; --c4: #ffbe4d; --c5: #3ccf7d; --c6: #5ea1ff; --focus: #6aa0ff;
+  --c2: #25c2c9; --c3: #9b87ff; --c4: #ffbe4d; --c5: #3ccf7d; --c6: #5ea1ff; --focus: #6aa0ff;
 }
 
 /* accessibility */
@@ -126,6 +127,13 @@ table.mini { width: 100%; border-collapse: collapse; }
 .chart-empty { padding: 36px 12px; text-align: center; color: var(--muted); font-size: 13px; }
 .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; font-size: 12.5px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
+
+/* charts on touch screens and narrow panels */
+.chart svg { touch-action: pan-y; }
+.panel h4 { flex-wrap: wrap; }
+.seg { flex: none; }
+.seg button { white-space: nowrap; }
+.mini .note { color: var(--muted); }
 
 .spark { vertical-align: middle; }
 .spark polyline { stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }

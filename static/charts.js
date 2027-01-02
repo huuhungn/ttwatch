@@ -22,43 +22,78 @@ const Charts = (() => {
     return n === null || n === undefined ? "–" : new Intl.NumberFormat("vi-VN").format(Math.round(n));
   }
 
-  // "Nice" axis step: 1, 2, 5 × 10^k.
+  // "Nice" axis step: 1, 2, 5 × 10^k, rounded up so the axis keeps a handful of gridlines.
   function niceStep(range, ticks) {
     const raw = range / Math.max(1, ticks);
     const mag = Math.pow(10, Math.floor(Math.log10(raw || 1)));
-    const norm = raw / mag;
-    return (norm >= 5 ? 5 : norm >= 2 ? 2 : 1) * mag;
+    const norm = raw / mag - 1e-9;
+    return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
   }
 
-  function axisY(min, max) {
+  // Counts get whole steps and never an axis below 0; `fraction` allows steps under 1 (percentages).
+  function axisY(min, max, fraction = false) {
+    const floor = min >= 0 ? 0 : -Infinity;
     if (min === max) {
       const pad = Math.abs(min) * 0.05 || 1;
       min -= pad;
       max += pad;
     }
-    const step = niceStep(max - min, 4);
-    const lo = Math.floor(min / step) * step;
-    const hi = Math.ceil(max / step) * step;
-    const ticks = [];
-    for (let v = lo; v <= hi + step / 2; v += step) ticks.push(v);
-    return { lo, hi, ticks };
+    let step = niceStep(max - min, 4);
+    if (!fraction) step = Math.max(1, step);
+    const lo = Math.max(floor, Math.floor(min / step) * step);
+    const n = Math.max(1, Math.ceil((max - lo) / step - 1e-9));
+    const ticks = Array.from({ length: n + 1 }, (_, i) => +(lo + i * step).toFixed(10));
+    return { lo, hi: ticks[n], ticks, step };
   }
 
-  function dayLabel(ts, spanDays) {
-    const d = new Date(ts * 1000);
+  // Short labels (8K, 31,44M) with as many decimals as the step needs; full numbers when two are not enough.
+  function tickLabels(ticks, step) {
+    const parts = ticks.map((t) => {
+      const [unit, letter] = [[1e9, "B"], [1e6, "M"], [1e3, "K"]].find(([v]) => Math.abs(t) >= v) || [1, ""];
+      return { t, unit, letter, decimals: Math.max(0, Math.ceil(-Math.log10(step / unit) - 1e-9)) };
+    });
+    if (parts.some((p) => p.decimals > 2)) return ticks.map(full);
+    return parts.map((p) => String(+(p.t / p.unit).toFixed(p.decimals)).replace(".", ",") + p.letter);
+  }
+
+  // Time axis: local midnights over more than two days, otherwise even steps with the time of day.
+  function timeTicks(x0, x1, nx) {
     const p = (x) => String(x).padStart(2, "0");
-    return spanDays <= 2 ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getDate())}/${p(d.getMonth() + 1)}`;
+    const day = (d) => `${p(d.getDate())}/${p(d.getMonth() + 1)}`;
+    const spanDays = (x1 - x0) / 86400;
+    const out = [];
+    if (spanDays > 2) {
+      const d = new Date(x1 * 1000);
+      d.setHours(0, 0, 0, 0);
+      for (; d / 1000 >= x0; d.setDate(d.getDate() - Math.ceil(spanDays / nx))) out.unshift({ t: d / 1000, label: day(d) });
+      return out;
+    }
+    let prevDay = "", prev = "";
+    for (let i = 0; i <= nx; i++) {
+      const t = x0 + ((x1 - x0) * i) / nx;
+      const d = new Date(t * 1000);
+      const time = `${p(d.getHours())}:${p(d.getMinutes())}`;
+      const whole = `${day(d)} ${time}`;
+      if (whole === prev) continue; // steps shorter than a minute
+      out.push({ t, label: day(d) === prevDay ? time : whole });
+      prevDay = day(d);
+      prev = whole;
+    }
+    return out;
   }
 
   /**
    * series: [{ name, points: [[ts, value], ...], color? }]
-   * opts: { height, fmt(value) -> text, axisFmt(tick) -> text, empty }
+   * opts: { height, fmt(value) -> text, axisFmt(tick) -> text, empty, label,
+   *   fraction: allow axis steps below 1 (percentages),
+   *   from, to: seconds the time axis must cover at least; missing history stays as empty space }
    * Redraws on resize. Returns a dispose function.
    */
   function line(el, series, opts = {}) {
     const height = opts.height || 220;
     const fmt = opts.fmt || full;
-    const axisFmt = opts.axisFmt || short;
+    // Red reads as a loss, so a chart with a single line is blue.
+    const colorOf = (s, i) => s.color || (series.length === 1 ? "var(--c6)" : PALETTE[i % PALETTE.length]);
     el.classList.add("chart");
     el.style.position = "relative";
 
@@ -69,38 +104,44 @@ const Charts = (() => {
         el.innerHTML = `<div class="chart-empty">${esc(opts.empty || "Chưa có đủ dữ liệu để vẽ biểu đồ – cần ít nhất hai lần cập nhật.")}</div>`;
         return;
       }
-      const L = 54, R = 14, T = 12, B = 26;
       const xs = all.map((p) => p[0]);
-      let x0 = Math.min(...xs), x1 = Math.max(...xs);
+      let x0 = Math.min(opts.from ?? Infinity, ...xs), x1 = Math.max(opts.to ?? -Infinity, ...xs);
       if (x0 === x1) { x0 -= 3600; x1 += 3600; }
-      const ay = axisY(Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[1])));
+      const ay = axisY(Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[1])), opts.fraction);
+      const labels = opts.axisFmt ? ay.ticks.map(opts.axisFmt) : tickLabels(ay.ticks, ay.step);
+      const L = Math.max(54, 14 + 6.3 * Math.max(...labels.map((l) => l.length))), R = 14, T = 12, B = 26;
       const X = (t) => L + ((t - x0) / (x1 - x0)) * (W - L - R);
       const Y = (v) => T + (1 - (v - ay.lo) / (ay.hi - ay.lo)) * (height - T - B);
-      const spanDays = (x1 - x0) / 86400;
 
       let g = "";
-      for (const t of ay.ticks) {
+      ay.ticks.forEach((t, i) => {
         g += `<line class="grid-l" x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}"/>`;
-        g += `<text class="axis" x="${L - 8}" y="${Y(t) + 4}" text-anchor="end">${axisFmt(t)}</text>`;
-      }
+        g += `<text class="axis" x="${L - 8}" y="${Y(t) + 4}" text-anchor="end">${labels[i]}</text>`;
+      });
       const nx = Math.max(2, Math.min(6, Math.floor((W - L - R) / 90)));
-      for (let i = 0; i <= nx; i++) {
-        const t = x0 + ((x1 - x0) * i) / nx;
-        g += `<text class="axis" x="${X(t)}" y="${height - 7}" text-anchor="${i === 0 ? "start" : i === nx ? "end" : "middle"}">${dayLabel(t, spanDays)}</text>`;
+      for (const { t, label } of timeTicks(x0, x1, nx)) {
+        const anchor = X(t) - L < 18 ? "start" : W - R - X(t) < 18 ? "end" : "middle";
+        g += `<text class="axis" x="${X(t)}" y="${height - 7}" text-anchor="${anchor}">${label}</text>`;
       }
       series.forEach((s, i) => {
         const pts = s.points.filter((p) => p[1] !== null && p[1] !== undefined);
         if (!pts.length) return;
-        const color = s.color || PALETTE[i % PALETTE.length];
+        const color = colorOf(s, i);
+        const last = pts[pts.length - 1];
         const d = pts.map((p, j) => `${j ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
-        if (series.length === 1 && pts.length > 1) {
-          g += `<path class="area" d="${d}L${X(pts[pts.length - 1][0]).toFixed(1)},${Y(ay.lo)}L${X(pts[0][0]).toFixed(1)},${Y(ay.lo)}Z" fill="${color}"/>`;
+        if (series.length === 1 && pts.length > 1 && ay.lo === 0) { // a filled area only tells the truth from 0
+          g += `<path class="area" d="${d}L${X(last[0]).toFixed(1)},${Y(ay.lo)}L${X(pts[0][0]).toFixed(1)},${Y(ay.lo)}Z" fill="${color}"/>`;
         }
         g += `<path class="ln" d="${d}" stroke="${color}" fill="none"/>`;
-        if (pts.length <= 40) g += pts.map((p) => `<circle class="pt" cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="2.6" fill="${color}"/>`).join("");
+        g += (pts.length <= 12 ? pts : [last]).map((p) => `<circle class="pt" cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="3.5" fill="${color}"/>`).join("");
+        if (pts.length === 1) {
+          const x = X(last[0]), right = x > (L + W - R) / 2;
+          g += `<text class="axis" x="${x + (right ? -8 : 8)}" y="${Y(last[1]) + 4}" text-anchor="${right ? "end" : "start"}">${fmt(last[1])}</text>`;
+        }
       });
+      const trend = series.length === 1 && all.length > 1 ? `: từ ${fmt(all[0][1])} đến ${fmt(all[all.length - 1][1])}` : "";
       el.innerHTML =
-        `<svg width="${W}" height="${height}" viewBox="0 0 ${W} ${height}" role="img" aria-label="${esc(opts.label || "Biểu đồ")}">${g}` +
+        `<svg width="${W}" height="${height}" viewBox="0 0 ${W} ${height}" role="img" aria-label="${esc((opts.label || "Biểu đồ") + trend)}">${g}` +
         `<line class="guide" y1="${T}" y2="${height - B}" x1="-10" x2="-10"/></svg><div class="chart-tip" hidden></div>`;
 
       const svg = el.firstElementChild;
@@ -115,7 +156,7 @@ const Charts = (() => {
           let best = null;
           for (const p of s.points) if (p[1] != null && (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t))) best = p;
           if (best) {
-            rows.push({ name: s.name, value: best[1], ts: best[0], color: s.color || PALETTE[i % PALETTE.length] });
+            rows.push({ name: s.name, value: best[1], ts: best[0], color: colorOf(s, i) });
             if (!at || Math.abs(best[0] - t) < Math.abs(at - t)) at = best[0];
           }
         });
@@ -132,8 +173,9 @@ const Charts = (() => {
         tip.style.left = left + "px";
         tip.style.top = "8px";
       };
-      svg.addEventListener("mousemove", move);
-      svg.addEventListener("mouseleave", () => {
+      svg.addEventListener("pointermove", move);
+      svg.addEventListener("pointerdown", move);
+      svg.addEventListener("pointerleave", () => {
         tip.hidden = true;
         guide.setAttribute("x1", -10);
         guide.setAttribute("x2", -10);
@@ -191,5 +233,8 @@ const Charts = (() => {
     return html + "</div>";
   }
 
-  return { line, spark, bars, columns, heatmap, short, full, PALETTE };
+  // For the tests: the labels of the value axis.
+  const ticks = (min, max, fraction) => { const a = axisY(min, max, fraction); return tickLabels(a.ticks, a.step); };
+
+  return { line, spark, bars, columns, heatmap, short, full, ticks, PALETTE };
 })();

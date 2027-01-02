@@ -63,6 +63,20 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(insights.compare(["a"], "nope")["metric"], "followers")
         self.assertEqual(insights.compare(["a"], "total_views", now=NOW)["series"]["a"], [[NOW - 100, 5]])
 
+    def test_compare_starts_from_the_last_value_before_the_window(self):
+        import insights
+
+        db = _fresh_db("compare-start")
+        db.add_channels(["a", "b"])
+        _snap(db, "a", NOW - 10 * DAY, 100)
+        _snap(db, "a", NOW - DAY, 130)
+        _snap(db, "b", NOW - 2 * DAY, 10)
+        out = insights.compare(["a", "b"], days=7, now=NOW)
+        self.assertEqual(out["series"]["a"], [[NOW - 7 * DAY, 100], [NOW - DAY, 130]])
+        self.assertEqual(out["series"]["b"], [[NOW - 2 * DAY, 10]])
+        self.assertEqual(out["partial"], ["b"])
+        self.assertEqual(insights.compare(["a", "b"], now=NOW)["partial"], [])
+
 
 class SparklineTest(unittest.TestCase):
     def test_one_query_for_all_channels_and_skips_single_points(self):
