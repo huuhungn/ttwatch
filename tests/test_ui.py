@@ -287,17 +287,17 @@ class UiTest(unittest.TestCase):
                 self.assertLessEqual(len(labels), 7)
         self.assertEqual(p.evaluate("Charts.ticks(8400, 12000)"), ["8K", "9K", "10K", "11K", "12K"])
         self.assertLessEqual(max(map(len, p.evaluate("Charts.ticks(0, 0.8, true)"))), 5)
-        # the time axis: over several days, within a day, and two scans a few seconds apart
-        for span in (3 * DAY, 20 * 3600, 5):
+        # the time axis: over years in a narrow panel, over several days, within a day, and two scans a few seconds apart
+        for span, width in ((1094 * DAY, 350), (3 * DAY, 900), (20 * 3600, 900), (5, 900)):
             with self.subTest(span=span):
-                labels = p.evaluate("""([to, span]) => {
+                labels = p.evaluate("""([to, span, width]) => {
                     const el = document.body.appendChild(document.createElement('div'));
-                    el.style.width = '900px';
+                    el.style.width = width + 'px';
                     Charts.line(el, [{ name: 'x', points: [[to - span, 1], [to, 2]] }], { height: 220 })();
                     const out = [...el.querySelectorAll('text.axis')].filter((t) => t.getAttribute('y') === '213').map((t) => t.textContent);
                     el.remove();
                     return out;
-                }""", [NOW, span])
+                }""", [NOW, span, width])
                 self.assertTrue(labels)
                 self.assertFalse([a for a, b in zip(labels, labels[1:]) if a == b], labels)
 

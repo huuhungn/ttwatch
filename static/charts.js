@@ -61,11 +61,13 @@ const Charts = (() => {
     const p = (x) => String(x).padStart(2, "0");
     const day = (d) => `${p(d.getDate())}/${p(d.getMonth() + 1)}`;
     const spanDays = (x1 - x0) / 86400;
+    // Over more than a year, dd/mm alone would repeat.
+    const date = (d) => (spanDays > 365 ? `${day(d)}/${p(d.getFullYear() % 100)}` : day(d));
     const out = [];
     if (spanDays > 2) {
       const d = new Date(x1 * 1000);
       d.setHours(0, 0, 0, 0);
-      for (; d / 1000 >= x0; d.setDate(d.getDate() - Math.ceil(spanDays / nx))) out.unshift({ t: d / 1000, label: day(d) });
+      for (; d / 1000 >= x0; d.setDate(d.getDate() - Math.ceil(spanDays / nx))) out.unshift({ t: d / 1000, label: date(d) });
       return out;
     }
     let prevDay = "", prev = "";
