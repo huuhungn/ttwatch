@@ -426,8 +426,9 @@ def check_alerts(key):
         change = (cur["followers"] - prev["followers"]) / prev["followers"] * 100
         if abs(change) >= threshold:
             sign = "tăng" if change > 0 else "giảm"
-            made.append(("followers", f"{name} {sign} {abs(change):.1f}% follow "
-                                      f"({prev['followers']:,} → {cur['followers']:,})".replace(",", ".")))
+            pct = f"{abs(change):.1f}".replace(".", ",")
+            counts = f"({prev['followers']:,} → {cur['followers']:,})".replace(",", ".")
+            made.append(("followers", f"{name} {sign} {pct}% follow {counts}"))
     if cfg["alert_new_video"] == "1" and new_videos:
         n = len(new_videos)
         first = (new_videos[0]["description"] or "").strip().replace("\n", " ")[:80]
@@ -444,11 +445,12 @@ def check_alerts(key):
                      key=lambda v: v["play"], reverse=True)
         if hot:
             top = hot[0]
-            desc = (top["description"] or "").strip().replace("\n", " ")[:80]
+            # First line only: the alert links to the video by searching its description for this title.
+            desc = (top["description"] or "").strip().split("\n")[0].strip()[:80]
             head = f"{name} có {len(hot)} video đang nổi, mạnh nhất" if len(hot) > 1 else f"{name} có video đang nổi"
             views = f"{top['play']:,}".replace(",", ".")
-            made.append(("viral", f"{head}: {f'{desc} — ' if desc else ''}{views} view, "
-                                  f"gấp {top['play'] / median:.1f}× trung vị"))
+            ratio = f"{top['play'] / median:.1f}".replace(".", ",")
+            made.append(("viral", f"{head}: {f'{desc} — ' if desc else ''}{views} view, gấp {ratio}× trung vị"))
     for kind, text in made:
         add_alert(key, kind, text)
     return [{"kind": k, "text": t} for k, t in made]

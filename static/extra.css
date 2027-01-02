@@ -230,14 +230,21 @@ table.mini { width: 100%; border-collapse: collapse; }
 .alert-list { display: flex; flex-direction: column; }
 .alert-item { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--border); }
 .alert-item:last-child { border-bottom: 0; }
-.alert-item.unread { background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.alert-item.unread { background: color-mix(in srgb, var(--c6) 8%, var(--panel)); box-shadow: inset 3px 0 0 var(--c6); }
 .alert-item .t { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .alert-ico { text-align: center; }
-.alert-ico.k-followers { color: var(--c6); }
-.alert-ico.k-new_video { color: var(--up); }
+.alert-ico.up { color: var(--up); }
+.alert-ico.down { color: var(--down); }
+.alert-ico.k-new_video { color: var(--muted); }
 .alert-ico.k-viral { color: var(--c4); }
 .chips.alert-chips { padding: 0 0 10px; }
 .alert-day { padding: 12px 12px 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--border); }
+/* alert context and the toast that carries the alert text */
+.alert-item a[data-open] { text-decoration: none; }
+.alert-item a[data-open]:hover { text-decoration: underline; }
+.alert-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+#toasts { width: max-content; max-width: calc(100vw - 32px); }
+.toast { max-width: min(560px, 100%); }
 
 dialog.wide { width: min(860px, calc(100vw - 24px)); }
 dialog.settings { width: min(900px, calc(100vw - 24px)); max-height: calc(100vh - 32px); }
