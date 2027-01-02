@@ -184,6 +184,35 @@ class UiTest(unittest.TestCase):
         p.keyboard.press("Escape")
         p.wait_for_function("!document.querySelector('#drawer').classList.contains('on')")
 
+    def test_drawer_and_overview_compare_with_the_previous_period(self):
+        p = self.page
+        self.open_home()
+        p.click('#table tbody tr:has-text("Alpha")')
+        p.keyboard.press("Space")
+        p.wait_for_selector("#drChart svg path.ln")
+        p.click('#drawer [data-ddays="7"]')
+        p.wait_for_selector('#drawer [data-ddays="7"].on')
+        text = p.locator("#drawer .period").inner_text()
+        for part in ("+869", "7 ngày trước đó", "Ngang kỳ trước"):
+            self.assertIn(part, text)
+        self.assertEqual(p.locator("#drawer .period .bar-row").count(), 2)
+        self.assertEqual(p.evaluate("document.activeElement.dataset.ddays"), "7")   # the keyboard keeps its place
+        p.keyboard.press("Escape")
+        p.wait_for_function("!document.querySelector('#drawer').classList.contains('on')")
+        p.click('.tab[data-tab="overview"]')
+        p.wait_for_selector("#pane-overview .cards")
+        self.assertIn("7 ngày trước", p.locator("#pane-overview .cards").inner_text())
+
+        def no_channels(route):
+            body = route.fetch().json()
+            body["totals"]["channels"] = 0
+            route.fulfill(json=body)
+
+        p.route("**/api/overview", no_channels)
+        p.evaluate("renderOverview()")
+        p.wait_for_selector("#pane-overview .overview-empty")
+        self.assertEqual(p.locator("#pane-overview .cards").count(), 0)
+
     def test_delete_has_undo_and_really_deletes_otherwise(self):
         p = self.page
         self.open_home()

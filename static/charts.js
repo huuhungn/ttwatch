@@ -161,9 +161,9 @@ const Charts = (() => {
 
   /** Horizontal bars: items [{label, value}]. */
   function bars(items, { fmt = full } = {}) {
-    const max = Math.max(1, ...items.map((i) => i.value));
+    const max = Math.max(1, ...items.map((i) => Math.abs(i.value)));
     return `<div class="bars">${items
-      .map((i) => `<div class="bar-row"><span class="bar-l">${esc(i.label)}</span><span class="bar-t"><span class="bar-f" style="width:${(i.value / max) * 100}%"></span></span><span class="bar-v">${fmt(i.value)}</span></div>`)
+      .map((i) => `<div class="bar-row"><span class="bar-l">${esc(i.label)}</span><span class="bar-t"><span class="bar-f${i.value < 0 ? " neg" : ""}" style="width:${(Math.abs(i.value) / max) * 100}%"></span></span><span class="bar-v">${fmt(i.value)}</span></div>`)
       .join("")}</div>`;
   }
 
