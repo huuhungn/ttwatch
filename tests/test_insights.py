@@ -313,11 +313,11 @@ class AlertsTest(unittest.TestCase):
         db.finish_scan("demo", base + [_video("hot", create_time=now - 3600, play=1500, description="clip hot")],
                        full=False)
         time.sleep(1.1)
-        db.finish_scan("demo", base + [_video("hot", create_time=now - 3600, play=50000, description="clip hot")],
+        db.finish_scan("demo", base + [_video("hot", create_time=now - 3600, play=50000, description="clip hot\nline two")],
                        full=False)
         made = insights.check_alerts("demo")
         self.assertEqual([a["kind"] for a in made], ["viral"])
-        self.assertIn("clip hot", made[0]["text"])
+        self.assertIn(": clip hot — ", made[0]["text"])  # one line, so the link can find it in the raw description
         self.assertIn("50.000 view", made[0]["text"])
         self.assertIn("50,0× trung vị", made[0]["text"])
         # Already above the bar on the previous scan: no repeat.

@@ -371,7 +371,8 @@ def check_alerts(key):
                      key=lambda v: v["play"], reverse=True)
         if hot:
             top = hot[0]
-            desc = (top["description"] or "").strip().replace("\n", " ")[:80]
+            # First line only: the alert links to the video by searching its description for this title.
+            desc = (top["description"] or "").strip().split("\n")[0].strip()[:80]
             head = f"{name} có {len(hot)} video đang nổi, mạnh nhất" if len(hot) > 1 else f"{name} có video đang nổi"
             views = f"{top['play']:,}".replace(",", ".")
             ratio = f"{top['play'] / median:.1f}".replace(".", ",")

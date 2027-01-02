@@ -645,6 +645,12 @@ class UiTest(unittest.TestCase):
         sub = p.locator(".alert-item", has=p.locator(".alert-ico.up")).locator(".alert-sub").inner_text()
         self.assertIn("Hiện 12.000 follow", sub)
         self.assertIn("+42,9%", sub)
+        # A scan newer than the sparkline: both parts of the line use the current count.
+        sub = p.evaluate("""() => {
+          Object.assign(rowOf("alpha"), { followers: 6000, added_at: 1 });
+          return alertContext({ id: 1, username: "alpha", kind: "followers", text: "" });
+        }""")
+        self.assertEqual(sub, "Hiện 6.000 follow · từ lần quét đầu trong 30 ngày qua −28,6%")
         go = p.locator("a.alert-go")
         self.assertIn("/videos?u=alpha&q=%F0%9F%94%A5", go.get_attribute("href"))
         # The link opens the video list in its own tab and marks only its alert as read.

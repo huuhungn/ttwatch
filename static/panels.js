@@ -171,8 +171,10 @@ function alertContext(x) {
   const c = rowOf(x.username) || {}, s = sparks[x.username], parts = [];
   if (c.followers != null) parts.push(`Hiện ${plainNf(c.followers)} follow`);
   if (x.kind === "followers" && s && s[0] > 0) {
-    const pct = (s[s.length - 1] / s[0] - 1) * 100;
-    const since = c.added_at && Date.now() / 1000 - c.added_at < 30 * 86400 ? "từ khi theo dõi" : "30 ngày qua";
+    // The sparkline reloads less often than the channel list, so the current count is the end point. Its first point is
+    // the first scan inside the window, which can be much newer than 30 days when scans were missed.
+    const pct = ((c.followers ?? s[s.length - 1]) / s[0] - 1) * 100;
+    const since = c.added_at && Date.now() / 1000 - c.added_at < 30 * 86400 ? "từ khi theo dõi" : "từ lần quét đầu trong 30 ngày qua";
     parts.push(`${since} ${pct > 0 ? "+" : pct < 0 ? "−" : ""}${Math.abs(pct).toFixed(1).replace(".", ",")}%`);
   }
   if (x.kind === "viral" || x.kind === "new_video") {
